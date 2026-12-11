@@ -3,7 +3,8 @@
 The status is always "draft". Publishing is done by the user, or by Claude only after approval,
 in WordPress itself.
 
-Needs: WP_USER and WP_APP_PASSWORD (a WordPress application password), and the site's domain allowed.
+Needs: WP_USER and WP_APP_PASSWORD (a WordPress application password), or a username-and-password
+network secret for the site's host, and the site's domain allowed.
 
 Usage:
   python3 wp_draft.py --data-repo PATH --product SLUG --site https://example.com --title "Title" \
@@ -38,11 +39,39 @@ def _auth() -> dict:
     return {"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()}
 
 
-def save_draft(data_repo: str, product: str, site: str, title: str, content: str, slug: str | None, excerpt: str | None, post_id: int | None, http=mc.http_json) -> dict:
+def _check_own_site(host: str, config: dict) -> None:
+    """The WordPress password is only sent to the product's own site.
+
+    Allowed: the host of cms_site_url if set, otherwise the host of site_url or one of its subdomains.
+    """
+    own = urllib.parse.urlsplit(str(config.get("cms_site_url") or "")).hostname
+    if own:
+        if host != own:
+            raise mc.MktError(f"--site must be the site in cms_site_url ({own})")
+        return
+    base = urllib.parse.urlsplit(str(config.get("site_url") or "")).hostname
+    if not base:
+        raise mc.MktError("Set site_url (or cms_site_url) in config.json before saving to WordPress")
+    if host != base and not host.endswith("." + base):
+        raise mc.MktError(f"--site must be {base} or a subdomain of it; for another host set cms_site_url in config.json")
+
+
+def save_draft(
+    data_repo: str,
+    product: str,
+    site: str,
+    title: str,
+    content: str,
+    slug: str | None,
+    excerpt: str | None,
+    post_id: int | None,
+    http=mc.http_json,
+) -> dict:
     pdir = mc.require_product(data_repo, product)
     parts = urllib.parse.urlsplit(site)
     if parts.scheme != "https" or not parts.netloc:
         raise mc.MktError("--site must be an https URL")
+    _check_own_site(parts.hostname or "", mc.load_config(pdir))
     if not title.strip() or not content.strip():
         raise mc.MktError("Title and content are required")
     if slug and not re.fullmatch(r"[a-z0-9-]+", slug):
@@ -82,7 +111,9 @@ def main() -> None:
         path = Path(args.content_file)
         if not path.is_file():
             raise mc.MktError(f"Content file not found: {path}")
-        r = save_draft(args.data_repo, args.product, args.site, args.title, path.read_text(encoding="utf-8"), args.slug, args.excerpt, args.post_id)
+        r = save_draft(
+            args.data_repo, args.product, args.site, args.title, path.read_text(encoding="utf-8"), args.slug, args.excerpt, args.post_id
+        )
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)

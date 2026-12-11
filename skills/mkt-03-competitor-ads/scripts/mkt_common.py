@@ -16,13 +16,16 @@ Only the Python standard library is used.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import difflib
+import hashlib
 import json
 import math
 import os
 import re
 import tempfile
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -178,9 +181,7 @@ def require_data_repo(path: Path | str) -> dict:
         raise MktError("This is the skills code repository, not the data repository. Data must go to a separate private repository")
     marker = root / DATA_REPO_MARKER
     if not marker.is_file():
-        raise MktError(
-            f"{root} is not a data repository ({DATA_REPO_MARKER} is missing). Run mkt-00-context to set one up"
-        )
+        raise MktError(f"{root} is not a data repository ({DATA_REPO_MARKER} is missing). Run mkt-00-context to set one up")
     info = read_state(marker)
     if not isinstance(info, dict) or info.get("kind") != "mkt-data-repo":
         raise MktError(f"{marker} is not a data repository marker")
@@ -206,9 +207,7 @@ def require_product(data_repo: Path | str, product: str) -> Path:
     d = product_dir(data_repo, product)
     missing = [n for n in ("context.md", "budget.json") if not (d / n).is_file()]
     if missing:
-        raise MktError(
-            f"Product '{product}' has no basic information ({', '.join(missing)}). Run mkt-00-context first"
-        )
+        raise MktError(f"Product '{product}' has no basic information ({', '.join(missing)}). Run mkt-00-context first")
     return d
 
 
@@ -357,7 +356,11 @@ def grant_budget(
     }
     budget["active_grant"] = grant
     budget["ledger"].append(
-        {"type": "grant", "at": grant["granted_at"], **{k: grant[k] for k in ("id", "request", "limit", "fx_rate", "fx_source", "expires_at")}}
+        {
+            "type": "grant",
+            "at": grant["granted_at"],
+            **{k: grant[k] for k in ("id", "request", "limit", "fx_rate", "fx_source", "expires_at")},
+        }
     )
     write_json(pdir / "budget.json", budget)
     return grant
@@ -435,7 +438,14 @@ def refund(pdir: Path, service: str, cost: float, note: str) -> None:
         return
     grant["spent"] = max(0.0, grant["spent"] - cost)
     budget["ledger"].append(
-        {"type": "refund", "at": now().isoformat(timespec="seconds"), "grant_id": grant["id"], "service": service, "cost": round(cost, 6), "note": note}
+        {
+            "type": "refund",
+            "at": now().isoformat(timespec="seconds"),
+            "grant_id": grant["id"],
+            "service": service,
+            "cost": round(cost, 6),
+            "note": note,
+        }
     )
     write_json(pdir / "budget.json", budget)
 
@@ -449,9 +459,7 @@ def normal_cdf(z: float) -> float:
     return 0.5 * math.erfc(-z / math.sqrt(2.0))
 
 
-def proportion_test(
-    x_a: int, n_a: int, x_b: int, n_b: int, alternative: str = "less", min_n: int = 1
-) -> dict:
+def proportion_test(x_a: int, n_a: int, x_b: int, n_b: int, alternative: str = "less", min_n: int = 1) -> dict:
     """Two-proportion z-test with a pooled standard error.
 
     alternative="less":    is the rate of A lower than the rate of B?
@@ -562,9 +570,10 @@ def text_diff(old: str, new: str) -> dict:
 # ---------------------------------------------------------------------------
 #
 # Credentials come from environment variables. When a variable is not set the
-# request is sent without an Authorization header, so that a network secret
+# request is sent without the credential header, so that a network secret
 # configured in a cloud environment can be attached by the proxy instead.
-# Never print credentials or put them in error messages.
+# Credentials always travel in headers, never in URLs, so they do not end up in
+# "next page" links, logs or error messages. Never print credentials.
 
 
 def env_token(name: str) -> str | None:
@@ -596,7 +605,7 @@ def http_json(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as e:
-        detail = e.read()[:500].decode("utf-8", "replace")
+        detail = " ".join(e.read()[:500].decode("utf-8", "replace").split())
         raise MktError(f"{host} returned an error (HTTP {e.code}): {detail}") from e
     except urllib.error.URLError as e:
         reason = str(e.reason)
@@ -618,12 +627,36 @@ def bearer(token_env: str) -> dict:
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
+def next_page_url(url: str | None, host: str) -> str | None:
+    """A "next page" link from an API response, only if it stays on the same host over https.
+
+    Credentials are added to every request, so a link to another host is refused
+    instead of followed.
+    """
+    if not url:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname != host:
+        raise MktError(f"The API returned a next-page link to another host ({parts.hostname}); it was not followed")
+    return url
+
+
+def meta_auth() -> dict:
+    """Authorization header for graph.facebook.com (Meta ads, Ad Library, Instagram via Facebook Login)."""
+    return bearer("META_ACCESS_TOKEN")
+
+
+_google_token_cache: dict[str, Any] = {}
+
+
 def google_access_token(http_post=None) -> str | None:
     """Access token for Google APIs.
 
     Uses GOOGLE_ACCESS_TOKEN if set; otherwise exchanges GOOGLE_REFRESH_TOKEN with
-    GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET. Returns None when none are set
-    (a network secret is expected to add the header).
+    GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (a refresh token cannot be a network
+    secret, because the exchange sends the client secret in the request body).
+    The exchanged token is reused until a minute before it expires.
+    Returns None when none are set.
     """
     tok = env_token("GOOGLE_ACCESS_TOKEN")
     if tok:
@@ -632,7 +665,13 @@ def google_access_token(http_post=None) -> str | None:
     cid = env_token("GOOGLE_CLIENT_ID")
     secret = env_token("GOOGLE_CLIENT_SECRET")
     if not (refresh and cid and secret):
+        if refresh or cid or secret:
+            raise MktError("Set all three of GOOGLE_REFRESH_TOKEN, GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET")
         return None
+    key = hashlib.sha256(f"{cid}\n{refresh}".encode()).hexdigest()
+    cached = _google_token_cache.get(key)
+    if cached and cached[1] > time.monotonic() + 60:
+        return cached[0]
     form = urllib.parse.urlencode(
         {"grant_type": "refresh_token", "refresh_token": refresh, "client_id": cid, "client_secret": secret}
     ).encode()
@@ -645,9 +684,23 @@ def google_access_token(http_post=None) -> str | None:
     try:
         opener = http_post or urllib.request.urlopen
         with opener(req, timeout=30) as resp:
-            return json.loads(resp.read())["access_token"]
-    except (urllib.error.HTTPError, urllib.error.URLError, KeyError, json.JSONDecodeError) as e:
-        raise MktError("Could not get a Google access token. Check the credentials") from e
+            data = json.loads(resp.read())
+        token = data["access_token"]
+    except urllib.error.HTTPError as e:
+        reason = ""
+        with contextlib.suppress(ValueError, OSError, AttributeError):
+            reason = str(json.loads(e.read()).get("error", ""))
+        hint = (
+            " The refresh token has expired or was revoked: if the OAuth app is in Testing status, refresh tokens"
+            " expire after 7 days; publish the app (In production) and create a new refresh token."
+            if reason == "invalid_grant"
+            else ""
+        )
+        raise MktError(f"Could not get a Google access token (HTTP {e.code} {reason}).{hint}") from e
+    except (urllib.error.URLError, OSError, KeyError, TypeError, json.JSONDecodeError) as e:
+        raise MktError("Could not get a Google access token. Check the credentials and that oauth2.googleapis.com is allowed") from e
+    _google_token_cache[key] = (token, time.monotonic() + float(data.get("expires_in", 3600) or 3600))
+    return token
 
 
 def _google_headers() -> dict:
@@ -673,7 +726,7 @@ def gsc_query(
     start_date, end_date = parse_range(f"{start_date}:{end_date}")
     if not site:
         raise MktError("The Search Console property is not set")
-    url = f"https://www.googleapis.com/webmasters/v3/sites/{urllib.parse.quote(site, safe='')}/searchAnalytics/query"
+    url = f"https://searchconsole.googleapis.com/webmasters/v3/sites/{urllib.parse.quote(site, safe='')}/searchAnalytics/query"
     rows: list[dict] = []
     start_row = 0
     while len(rows) < max_rows:
@@ -862,6 +915,180 @@ def budget_summary(budget: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Credentials overview and connection probes (values are never printed)
+# ---------------------------------------------------------------------------
+
+# service: (environment variables, network secret host and header, probe available)
+CREDENTIALS: dict[str, dict[str, Any]] = {
+    "google": {
+        "label": "Search Console / GA4 / Google Ads (OAuth)",
+        "env": ["GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
+        "secret": None,
+        "note": "Environment variables only: the token exchange sends the client secret in the body",
+    },
+    "google-ads": {
+        "label": "Google Ads developer token",
+        "env": ["GOOGLE_ADS_DEVELOPER_TOKEN"],
+        "secret": "googleads.googleapis.com, header developer-token, no prefix",
+        "note": "",
+    },
+    "youtube": {
+        "label": "YouTube Data API",
+        "env": ["YOUTUBE_API_KEY"],
+        "secret": "www.googleapis.com, header x-goog-api-key, no prefix",
+        "note": "",
+    },
+    "meta": {
+        "label": "Meta ads, Ad Library, Instagram (Facebook Login)",
+        "env": ["META_ACCESS_TOKEN", "IG_ACCESS_TOKEN"],
+        "secret": "graph.facebook.com, header Authorization, prefix Bearer",
+        "note": "",
+    },
+    "instagram-login": {
+        "label": "Instagram (Instagram Login, graph.instagram.com)",
+        "env": ["IG_ACCESS_TOKEN"],
+        "secret": None,
+        "note": "Environment variable only: this host takes the token as a query parameter",
+    },
+    "x": {
+        "label": "X API (paid)",
+        "env": ["X_BEARER_TOKEN"],
+        "secret": "api.x.com, header Authorization, prefix Bearer",
+        "note": "Not probed: every read is billed",
+    },
+    "openai": {
+        "label": "OpenAI (paid)",
+        "env": ["OPENAI_API_KEY"],
+        "secret": "api.openai.com, header Authorization, prefix Bearer",
+        "note": "",
+    },
+    "perplexity": {
+        "label": "Perplexity (paid)",
+        "env": ["PERPLEXITY_API_KEY"],
+        "secret": "api.perplexity.ai, header Authorization, prefix Bearer",
+        "note": "Not probed: no free endpoint",
+    },
+    "wordpress": {
+        "label": "WordPress (application password)",
+        "env": ["WP_USER", "WP_APP_PASSWORD"],
+        "secret": "<your site host>, type username and password",
+        "note": "",
+    },
+}
+
+
+def credentials_overview() -> list[dict]:
+    """Which credential variables are set. Only names and set/unset are returned."""
+    out = []
+    for name, c in CREDENTIALS.items():
+        out.append(
+            {
+                "service": name,
+                "label": c["label"],
+                "set": [v for v in c["env"] if env_token(v)],
+                "unset": [v for v in c["env"] if not env_token(v)],
+                "secret": c["secret"],
+                "note": c["note"],
+            }
+        )
+    return out
+
+
+PROBE_DEFAULT = ["google", "youtube", "meta", "openai"]
+
+
+def probe(
+    service: str,
+    *,
+    wp_site: str | None = None,
+    google_ads_version: str | None = None,
+    ga4_property: str | None = None,
+    http=http_json,
+) -> str:
+    """Make one free, read-only request to see whether the credentials work.
+
+    Works the same whether the credential comes from an environment variable or a
+    network secret. Returns a short description; raises MktError on failure. Never
+    returns response content beyond counts.
+    """
+    if service == "google":
+        headers = _google_headers()
+        if not headers:
+            raise MktError("Google OAuth credentials are not set")
+        resp = http("GET", "https://searchconsole.googleapis.com/webmasters/v3/sites", headers=headers) or {}
+        result = f"Search Console: {len(resp.get('siteEntry', []))} properties visible"
+        if ga4_property:
+            if not re.fullmatch(r"\d+", ga4_property):
+                raise MktError("A GA4 property ID is numeric")
+            meta = http("GET", f"https://analyticsdata.googleapis.com/v1beta/properties/{ga4_property}/metadata", headers=headers) or {}
+            result += f"; GA4: {len(meta.get('metrics', []))} metrics available"
+        return result
+    if service == "google-ads":
+        if not google_ads_version or not re.fullmatch(r"v\d+", google_ads_version):
+            raise MktError("Give --google-ads-version, e.g. v22 (check the current version in the official documentation)")
+        headers = _google_headers()
+        if not headers:
+            raise MktError("Google OAuth credentials are not set")
+        dev = env_token("GOOGLE_ADS_DEVELOPER_TOKEN")
+        if dev:
+            headers["developer-token"] = dev
+        resp = (
+            http("GET", f"https://googleads.googleapis.com/{google_ads_version}/customers:listAccessibleCustomers", headers=headers) or {}
+        )
+        return f"Google Ads: {len(resp.get('resourceNames', []))} accessible accounts"
+    if service == "youtube":
+        key = env_token("YOUTUBE_API_KEY")
+        # The Google Developers channel, used in the official quickstart. Costs 1 unit of the free quota.
+        resp = (
+            http(
+                "GET",
+                "https://www.googleapis.com/youtube/v3/channels",
+                headers={"x-goog-api-key": key} if key else {},
+                params={"part": "id", "id": "UC_x5XG1OV2P6uZZ5FSM9Ttw"},
+            )
+            or {}
+        )
+        return f"YouTube: request accepted ({len(resp.get('items', []))} channel returned)"
+    if service == "meta":
+        token = env_token("META_ACCESS_TOKEN") or env_token("IG_ACCESS_TOKEN")
+        resp = (
+            http(
+                "GET",
+                "https://graph.facebook.com/me",
+                headers={"Authorization": f"Bearer {token}"} if token else {},
+                params={"fields": "id"},
+            )
+            or {}
+        )
+        return "Meta: token accepted" if resp.get("id") else "Meta: no error, but no account ID returned"
+    if service == "instagram-login":
+        token = env_token("IG_ACCESS_TOKEN")
+        if not token:
+            raise MktError("IG_ACCESS_TOKEN is not set")
+        resp = http("GET", "https://graph.instagram.com/me", params={"fields": "user_id", "access_token": token}) or {}
+        return (
+            "Instagram Login: token accepted"
+            if resp.get("user_id") or resp.get("id")
+            else "Instagram Login: no error, but no account ID returned"
+        )
+    if service == "openai":
+        resp = http("GET", "https://api.openai.com/v1/models", headers=bearer("OPENAI_API_KEY")) or {}
+        return f"OpenAI: key accepted ({len(resp.get('data', []))} models listed; listing is free)"
+    if service == "wordpress":
+        if not wp_site or not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[^?#]*)?", wp_site):
+            raise MktError("Give --wp-site https://your-site")
+        import base64
+
+        user, pw = env_token("WP_USER"), env_token("WP_APP_PASSWORD")
+        headers = {"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()} if user and pw else {}
+        resp = http("GET", wp_site.rstrip("/") + "/wp-json/wp/v2/users/me", headers=headers, params={"context": "edit"}) or {}
+        return "WordPress: signed in" if resp.get("id") else "WordPress: no error, but no user returned"
+    if service in CREDENTIALS:
+        raise MktError(f"{service}: {CREDENTIALS[service]['note']}")
+    raise MktError(f"Unknown service: {service}. Choose from {', '.join(CREDENTIALS)}")
+
+
+# ---------------------------------------------------------------------------
 # Command line (shared by every skill: python3 scripts/mkt_common.py <command>)
 # ---------------------------------------------------------------------------
 
@@ -948,13 +1175,59 @@ def _cli_x_search(argv: Sequence[str]) -> None:
     print(f"Saved {len(posts)} posts: {out}")
 
 
+def _cli_credentials(argv: Sequence[str]) -> None:
+    """Show which credential variables are set, and optionally probe services. Never prints values."""
+    import argparse
+    import sys
+
+    ap = argparse.ArgumentParser(
+        prog="mkt_common.py credentials", description="Show which credentials are set (names only) and test connections"
+    )
+    ap.add_argument(
+        "--probe",
+        nargs="*",
+        default=None,
+        help=f"Services to test with one free read-only request (default: {' '.join(PROBE_DEFAULT)}); also google-ads, instagram-login, wordpress",
+    )
+    ap.add_argument("--wp-site", help="WordPress site URL for the wordpress probe")
+    ap.add_argument("--google-ads-version", help="Google Ads API version for the google-ads probe, e.g. v22")
+    ap.add_argument("--ga4-property", help="GA4 property ID to include in the google probe")
+    args = ap.parse_args(argv)
+    if args.probe is None:
+        for c in credentials_overview():
+            env = ", ".join([f"{v}=set" for v in c["set"]] + [f"{v}=unset" for v in c["unset"]])
+            secret = f" | network secret: {c['secret']}" if c["secret"] else " | no network secret"
+            note = f" | {c['note']}" if c["note"] else ""
+            print(f"{c['service']} ({c['label']}): {env}{secret}{note}")
+        print("A network secret cannot be seen from the session; use --probe to test it.")
+        return
+    failed = False
+    for service in args.probe or PROBE_DEFAULT:
+        try:
+            result = probe(
+                service, wp_site=args.wp_site, google_ads_version=args.google_ads_version, ga4_property=args.ga4_property, http=http_json
+            )
+            print(f"OK   {result}")
+        except MktError as e:
+            failed = True
+            print(f"FAIL {service}: {e}")
+    if failed:
+        sys.exit(1)
+
+
 def _main(argv: Sequence[str] | None = None) -> None:
     import sys
 
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"init-data-repo": _cli_init_data_repo, "check": _cli_check, "budget": _cli_budget, "x-search": _cli_x_search}
+    commands = {
+        "init-data-repo": _cli_init_data_repo,
+        "check": _cli_check,
+        "budget": _cli_budget,
+        "x-search": _cli_x_search,
+        "credentials": _cli_credentials,
+    }
     if not argv or argv[0] not in commands:
-        print("Usage: python3 mkt_common.py {init-data-repo|check|budget|x-search} --help", file=sys.stderr)
+        print("Usage: python3 mkt_common.py {init-data-repo|check|budget|x-search|credentials} --help", file=sys.stderr)
         sys.exit(2)
     try:
         commands[argv[0]](argv[1:])

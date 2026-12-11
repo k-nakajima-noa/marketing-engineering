@@ -3,8 +3,9 @@
 Uses channels.list (uploads playlist), playlistItems.list and videos.list, which cost 1 quota
 unit per call (search.list is not used). Output is the post_rank.py input format.
 
-Needs: YOUTUBE_API_KEY (an API key from a Google Cloud project with the YouTube Data API v3
-enabled) and *.googleapis.com allowed.
+Needs: an API key from a Google Cloud project with the YouTube Data API v3 enabled, either as
+YOUTUBE_API_KEY or as a network secret for www.googleapis.com (header x-goog-api-key, no prefix),
+and www.googleapis.com allowed.
 
 Usage:
   python3 fetch_youtube.py --data-repo PATH --product SLUG --channel-ids UCxxx,UCyyy [--per-channel 30] --out posts.json
@@ -27,9 +28,10 @@ import mkt_common as mc  # noqa: E402
 API = "https://www.googleapis.com/youtube/v3"
 
 
-def _key_params() -> dict:
+def _key_header() -> dict:
+    """The API key travels in the x-goog-api-key header (or is added by a network secret)."""
     key = mc.env_token("YOUTUBE_API_KEY")
-    return {"key": key} if key else {}
+    return {"x-goog-api-key": key} if key else {}
 
 
 def fetch(channel_ids: list[str], per_channel: int, http=mc.http_json) -> list[dict]:
@@ -40,7 +42,15 @@ def fetch(channel_ids: list[str], per_channel: int, http=mc.http_json) -> list[d
             raise mc.MktError(f"Not a YouTube channel ID: {c}")
     if not 1 <= per_channel <= 200:
         raise mc.MktError("--per-channel must be between 1 and 200")
-    resp = http("GET", f"{API}/channels", params={"part": "contentDetails,statistics,snippet", "id": ",".join(channel_ids), **_key_params()}) or {}
+    resp = (
+        http(
+            "GET",
+            f"{API}/channels",
+            params={"part": "contentDetails,statistics,snippet", "id": ",".join(channel_ids)},
+            headers=_key_header(),
+        )
+        or {}
+    )
     posts = []
     for ch in resp.get("items", []):
         uploads = ((ch.get("contentDetails") or {}).get("relatedPlaylists") or {}).get("uploads")
@@ -51,16 +61,19 @@ def fetch(channel_ids: list[str], per_channel: int, http=mc.http_json) -> list[d
         ids: list[str] = []
         token = None
         while len(ids) < per_channel:
-            params = {"part": "contentDetails", "playlistId": uploads, "maxResults": min(50, per_channel - len(ids)), **_key_params()}
+            params = {"part": "contentDetails", "playlistId": uploads, "maxResults": min(50, per_channel - len(ids))}
             if token:
                 params["pageToken"] = token
-            page = http("GET", f"{API}/playlistItems", params=params) or {}
+            page = http("GET", f"{API}/playlistItems", params=params, headers=_key_header()) or {}
             ids += [it["contentDetails"]["videoId"] for it in page.get("items", [])]
             token = page.get("nextPageToken")
             if not token:
                 break
         for i in range(0, len(ids), 50):
-            vids = http("GET", f"{API}/videos", params={"part": "snippet,statistics", "id": ",".join(ids[i : i + 50]), **_key_params()}) or {}
+            vids = (
+                http("GET", f"{API}/videos", params={"part": "snippet,statistics", "id": ",".join(ids[i : i + 50])}, headers=_key_header())
+                or {}
+            )
             for v in vids.get("items", []):
                 s = v.get("statistics") or {}
                 posts.append(

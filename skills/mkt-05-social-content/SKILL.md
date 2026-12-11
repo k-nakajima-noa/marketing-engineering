@@ -51,8 +51,10 @@ description: Collects posts that perform well across accounts in your genre, fin
   - Setting names can change; if they differ, check the current official documentation.
 
 ### Credentials
-- Pass API keys and tokens through environment variables (named in each skill) or the environment's network secrets. Never write them in chat, in a repository or in logs.
-- If credentials are missing, check the official documentation and give the user concrete steps to get them.
+- Never ask the user to paste a key, token or password into chat, and never write one in a repository, a data file or a log. If the user pastes one anyway, do not use or repeat it: tell them to revoke it and set up a new one as below.
+- Where each credential goes, which ones can be network secrets (host, header and prefix), and how to get them are in the README's "Credentials" section (https://github.com/k-nakajima-noa/marketing-engineering#credentials). In Claude Code cloud environments prefer network secrets; use environment variables only for credentials that cannot be network secrets (Google OAuth), and only in an environment that the user alone uses. In Claude app chats there is no documented place to store credentials: do the free parts there and run the parts that need credentials in a Claude Code cloud session.
+- Check with `python3 scripts/mkt_common.py credentials` (names only) and `credentials --probe <services>` (one free read-only request each; it prints no values and never calls paid APIs). A network secret is invisible from the session, so only the probe can confirm it.
+- If credentials are missing or a probe fails, do not stop the work: continue with the free parts and give the user the concrete steps from the README for that service.
 
 ### Scheduled runs
 - Set them up only when the user asks, with the scheduling tool of the environment. The task prompt must name the data repository, the product, the skill, and say "do not use paid services; do not publish, post or send". Notify the user when it finishes.
@@ -68,13 +70,13 @@ description: Collects posts that perform well across accounts in your genre, fin
 
 ## Free route (also for scheduled runs)
 1. **Collect posts that perform in your genre.**
-   - YouTube (public statistics, free quota): `python3 scripts/fetch_youtube.py --data-repo <path> --product <slug> --channel-ids <ids> --out genre.json` (`YOUTUBE_API_KEY`, `*.googleapis.com` allowed)
+   - YouTube (public statistics, free quota): `python3 scripts/fetch_youtube.py --data-repo <path> --product <slug> --channel-ids <ids> --out genre.json` (`YOUTUBE_API_KEY` or a network secret for `www.googleapis.com`; see the README's Credentials section)
    - Instagram, TikTok and X: find accounts and posts in the genre with web search and read their public pages at a person's pace. Record the numbers shown publicly. Do not log in, do not bypass limits, do not collect personal data beyond the account name.
    - Save everything in the `post_rank.py` input format (see `--help`).
 2. **Tag (you).** Add tags to every post: `format:` (carousel, short video, thread...), `hook:` (question, number, before/after...), `topic:`, `cta:`. Use the same tag names across runs so they can be compared.
 3. **Rank and count.** `python3 scripts/post_rank.py --data-repo <path> --product <slug> --input genre.json --name genre`
 4. **Your own posts.**
-   - Instagram: `python3 scripts/fetch_instagram.py --data-repo <path> --product <slug> --api-version <current> --ig-user-id <id> --out own.json` (`IG_ACCESS_TOKEN`; check the current insight metric names in the official reference)
+   - Instagram: `python3 scripts/fetch_instagram.py --data-repo <path> --product <slug> --api-version <current> --ig-user-id <id> --out own.json` (`IG_ACCESS_TOKEN`, `META_ACCESS_TOKEN` or a network secret for `graph.facebook.com`; with `--host graph.instagram.com` only `IG_ACCESS_TOKEN`; check the current insight metric names in the official reference)
    - YouTube: `fetch_youtube.py` with your own channel ID.
    - TikTok and X: the platforms' analytics exports, converted to the same format.
    - Tag them the same way and run `post_rank.py --name own`. Add sign-ups per post from GA4 or your product if links are tracked (UTM parameters).

@@ -2,9 +2,11 @@
 
 Google Ads can report fractional conversions; they are rounded down to whole numbers for the test.
 
-Needs: an OAuth access token (GOOGLE_ACCESS_TOKEN, or GOOGLE_REFRESH_TOKEN + GOOGLE_CLIENT_ID +
-GOOGLE_CLIENT_SECRET), a developer token (GOOGLE_ADS_DEVELOPER_TOKEN), optionally the manager
-account ID (GOOGLE_ADS_LOGIN_CUSTOMER_ID), and googleads.googleapis.com allowed.
+Needs: Google OAuth credentials with the adwords scope (GOOGLE_REFRESH_TOKEN + GOOGLE_CLIENT_ID +
+GOOGLE_CLIENT_SECRET, or GOOGLE_ACCESS_TOKEN), a developer token (GOOGLE_ADS_DEVELOPER_TOKEN, or a
+network secret for googleads.googleapis.com with the header developer-token), optionally the
+manager account ID (GOOGLE_ADS_LOGIN_CUSTOMER_ID), and googleads.googleapis.com and
+oauth2.googleapis.com allowed.
 
 Usage:
   python3 fetch_google_ads.py --data-repo PATH --product SLUG --api-version v22 --customer-id 1234567890 \
@@ -34,13 +36,13 @@ GAQL = (
 
 
 def _headers() -> dict:
-    dev = mc.env_token("GOOGLE_ADS_DEVELOPER_TOKEN")
-    if not dev:
-        raise mc.MktError("GOOGLE_ADS_DEVELOPER_TOKEN is not set")
-    headers = {"developer-token": dev}
     tok = mc.google_access_token()
-    if tok:
-        headers["Authorization"] = f"Bearer {tok}"
+    if not tok:
+        raise mc.MktError("Google OAuth credentials are not set (GOOGLE_REFRESH_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET)")
+    headers = {"Authorization": f"Bearer {tok}"}
+    dev = mc.env_token("GOOGLE_ADS_DEVELOPER_TOKEN")
+    if dev:  # otherwise a network secret for googleads.googleapis.com adds the developer-token header
+        headers["developer-token"] = dev
     login = mc.env_token("GOOGLE_ADS_LOGIN_CUSTOMER_ID")
     if login:
         headers["login-customer-id"] = login.replace("-", "")
@@ -62,7 +64,14 @@ def _report(api_version: str, customer: str, start: str, end: str, http) -> dict
                 continue
             agg = out.setdefault(
                 aid,
-                {"name": ad.get("name", ""), "status": (row.get("adGroupAd") or {}).get("status", ""), "impressions": 0, "clicks": 0, "conversions": 0.0, "spend": 0.0},
+                {
+                    "name": ad.get("name", ""),
+                    "status": (row.get("adGroupAd") or {}).get("status", ""),
+                    "impressions": 0,
+                    "clicks": 0,
+                    "conversions": 0.0,
+                    "spend": 0.0,
+                },
             )
             agg["impressions"] += int(m.get("impressions", 0))
             agg["clicks"] += int(m.get("clicks", 0))

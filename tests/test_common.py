@@ -156,7 +156,24 @@ def test_tampered_default_blocks(product):
 def test_budget_cli(product, data_repo, capsys):
     mc._main(["budget", "show", "--data-repo", str(data_repo), "--product", "demo"])
     assert "limit 0 JPY" in capsys.readouterr().out
-    mc._main(["budget", "grant", "--data-repo", str(data_repo), "--product", "demo", "--request", "r", "--limit", "500", "--fx-rate", "150", "--fx-source", "s"])
+    mc._main(
+        [
+            "budget",
+            "grant",
+            "--data-repo",
+            str(data_repo),
+            "--product",
+            "demo",
+            "--request",
+            "r",
+            "--limit",
+            "500",
+            "--fx-rate",
+            "150",
+            "--fx-source",
+            "s",
+        ]
+    )
     assert "limit 500.00 JPY" in capsys.readouterr().out
     mc._main(["budget", "close", "--data-repo", str(data_repo), "--product", "demo"])
     assert "back to 0" in capsys.readouterr().out
@@ -278,8 +295,118 @@ def test_gsc_query_uses_token(monkeypatch):
         seen.update(headers)
         return {}
 
-    mc.gsc_query("sc-domain:example.com", "2026-01-01", "2026-01-31", ["query"], http=fake_http)
-    assert seen == {"Authorization": "Bearer tok"}
+    def fake_url(method, url, headers=None, body=None, **kw):
+        seen.update(headers)
+        seen["url"] = url
+        return {}
+
+    mc.gsc_query("sc-domain:example.com", "2026-01-01", "2026-01-31", ["query"], http=fake_url)
+    assert seen == {
+        "Authorization": "Bearer tok",
+        "url": "https://searchconsole.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query",
+    }
+
+
+class _Resp:
+    def __init__(self, data: bytes):
+        self.data = data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return self.data
+
+
+def test_google_token_exchange_is_cached(no_google_env, monkeypatch):
+    monkeypatch.setattr(mc, "_google_token_cache", {})
+    monkeypatch.setenv("GOOGLE_REFRESH_TOKEN", "r")
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "c")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "s")
+    calls = []
+
+    def opener(req, timeout=None):
+        calls.append(req.full_url)
+        assert b"client_secret=s" in req.data
+        return _Resp(b'{"access_token": "a1", "expires_in": 3599}')
+
+    assert mc.google_access_token(opener) == "a1"
+    assert mc.google_access_token(opener) == "a1"
+    assert calls == ["https://oauth2.googleapis.com/token"]
+
+
+def test_google_token_partial_and_expired(no_google_env, monkeypatch):
+    import io
+    import urllib.error
+
+    monkeypatch.setattr(mc, "_google_token_cache", {})
+    monkeypatch.setenv("GOOGLE_REFRESH_TOKEN", "r")
+    with pytest.raises(mc.MktError, match="all three"):
+        mc.google_access_token()
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "c")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-value")
+
+    def expired(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(b'{"error": "invalid_grant"}'))
+
+    with pytest.raises(mc.MktError, match="7 days") as e:
+        mc.google_access_token(expired)
+    assert "client-secret-value" not in str(e.value) and "invalid_grant" in str(e.value)
+
+
+def test_credentials_overview_never_shows_values(monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-very-secret")
+    mc._main(["credentials"])
+    out = capsys.readouterr().out
+    assert "OPENAI_API_KEY=set" in out and "sk-very-secret" not in out
+    assert "api.openai.com, header Authorization, prefix Bearer" in out
+
+
+def test_probe_uses_headers_and_reports(no_google_env, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_API_KEY", "k")
+    monkeypatch.setenv("META_ACCESS_TOKEN", "m")
+    monkeypatch.setenv("GOOGLE_ACCESS_TOKEN", "g")
+    seen = []
+
+    def fake(method, url, headers=None, params=None, **kw):
+        seen.append((url, headers, params))
+        if "youtube" in url:
+            return {"items": [{}]}
+        if "graph.facebook.com" in url:
+            return {"id": "1"}
+        if url.endswith("/metadata"):
+            return {"metrics": [1, 2]}
+        return {"siteEntry": [{}]}
+
+    assert mc.probe("youtube", http=fake).startswith("YouTube")
+    assert seen[-1][1] == {"x-goog-api-key": "k"} and "key" not in seen[-1][2]
+    assert mc.probe("meta", http=fake) == "Meta: token accepted"
+    assert seen[-1][1] == {"Authorization": "Bearer m"} and "access_token" not in seen[-1][2]
+    assert mc.probe("google", ga4_property="123", http=fake) == "Search Console: 1 properties visible; GA4: 2 metrics available"
+    assert all(h == {"Authorization": "Bearer g"} for u, h, _ in seen[-2:])
+    for bad in ("x", "perplexity", "nope"):
+        with pytest.raises(mc.MktError):
+            mc.probe(bad, http=fake)
+    with pytest.raises(mc.MktError, match="google-ads-version"):
+        mc.probe("google-ads", http=fake)
+    with pytest.raises(mc.MktError, match="wp-site"):
+        mc.probe("wordpress", wp_site="http://insecure", http=fake)
+    monkeypatch.delenv("GOOGLE_ACCESS_TOKEN")
+    with pytest.raises(mc.MktError, match="not set"):
+        mc.probe("google", http=fake)
+
+
+def test_credentials_cli_probe_exit_code(no_google_env, monkeypatch, capsys):
+    def fail(*a, **k):
+        raise mc.MktError("api.openai.com returned an error (HTTP 401)")
+
+    monkeypatch.setattr(mc, "http_json", fail)  # no network: the CLI must pass the module-level function
+    with pytest.raises(SystemExit) as e:
+        mc._main(["credentials", "--probe", "openai"])
+    assert e.value.code == 1 and "FAIL openai" in capsys.readouterr().out
 
 
 def test_gsc_query_rejects_bad_input():
@@ -316,7 +443,14 @@ def test_ga4_stage_users(no_google_env):
         seen["body"] = body
         return resp
 
-    out = mc.ga4_stage_users("1", "2026-01-01", "2026-01-31", {"visit": "session_start", "signup": "sign_up"}, extra_dimension="sessionDefaultChannelGroup", http=fake_http)
+    out = mc.ga4_stage_users(
+        "1",
+        "2026-01-01",
+        "2026-01-31",
+        {"visit": "session_start", "signup": "sign_up"},
+        extra_dimension="sessionDefaultChannelGroup",
+        http=fake_http,
+    )
     assert out == {"Organic": {"visit": 100, "signup": 7}, "Paid": {"visit": 50, "signup": 0}}
     assert seen["body"]["dimensionFilter"]["filter"]["inListFilter"]["values"] == ["session_start", "sign_up"]
     with pytest.raises(mc.MktError):
@@ -330,10 +464,12 @@ def test_x_search_requires_grant(product):
 
 def test_x_search_charges_and_refunds(product):
     mc.grant_budget(product, "X", 1000, 150.0, "fx")
-    pages = iter([
-        {"data": [{"id": str(i)} for i in range(100)], "meta": {"next_token": "t"}},
-        {"data": [{"id": "x"}] * 5, "meta": {}},
-    ])
+    pages = iter(
+        [
+            {"data": [{"id": str(i)} for i in range(100)], "meta": {"next_token": "t"}},
+            {"data": [{"id": "x"}] * 5, "meta": {}},
+        ]
+    )
     posts = mc.x_recent_search(product, "q", 150, 0.005, "src", http=lambda *a, **k: next(pages))
     assert len(posts) == 105
     assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(105 * 0.005 * 150)
@@ -377,3 +513,11 @@ def test_http_json_wraps_os_errors(monkeypatch):
     monkeypatch.setattr(mc.urllib.request, "urlopen", boom)
     with pytest.raises(mc.MktError, match="failed"):
         mc.http_json("GET", "https://example.com/x")
+
+
+def test_next_page_url_stays_on_host():
+    assert mc.next_page_url(None, "graph.facebook.com") is None
+    assert mc.next_page_url("https://graph.facebook.com/v25.0/x?after=1", "graph.facebook.com") == "https://graph.facebook.com/v25.0/x?after=1"
+    for bad in ("https://evil.example/x", "http://graph.facebook.com/x", "https://graph.facebook.com.evil.example/x"):
+        with pytest.raises(mc.MktError, match="another host"):
+            mc.next_page_url(bad, "graph.facebook.com")

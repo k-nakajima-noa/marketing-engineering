@@ -66,11 +66,13 @@
 
 ## 通信先
 
-スクリプトが通信するのは次のホストだけです。使うスキルに必要なものだけを許可してください。Claude アプリ、Claude Code のクラウド環境、手元の Claude Code それぞれでの許可手順は、各 `SKILL.md` の共通ルールに書いてあります。
+スクリプトが通信するのは次のホストだけです。使うスキルに必要なものだけを許可してください。Claude アプリ、Claude Code のクラウド環境、手元の Claude Code それぞれでの許可手順は、各 `SKILL.md` の共通ルールに書いてあります。Claude Code のクラウド環境では、`*.googleapis.com` は最初から許可リストに入っています。また、ネットワークシークレットを登録したホストには、許可リストになくても接続できます。
 
 | ホスト | 使うスキル |
 |---|---|
-| `*.googleapis.com` | Search Console、GA4、YouTube、Google 広告（02・04・05・07・08・09・13） |
+| `searchconsole.googleapis.com`、`analyticsdata.googleapis.com`、`oauth2.googleapis.com` | Search Console と GA4（02・07・08・09・13） |
+| `googleads.googleapis.com` | Google 広告（04） |
+| `www.googleapis.com` | YouTube（05） |
 | `graph.facebook.com`（`graph.instagram.com`） | Meta 広告ライブラリ、Meta 広告のレポートと配信状態、Instagram インサイト（03・04・05） |
 | `api.x.com` | X API。有料の経路のみ（01・05・06） |
 | `api.openai.com`、`api.perplexity.ai` | 12 の有料の経路 |
@@ -78,19 +80,69 @@
 
 ## 認証情報
 
-環境変数で渡すか、クラウド環境ではネットワークシークレットで渡します。リポジトリには入れないでください。
+使うサービスの分だけ設定してください。キーをチャット、リポジトリ、データ用リポジトリのファイルに書かないでください。
 
-| 変数 | 用途 |
+### 置き場所
+
+| スキルを動かす場所 | 認証情報の置き場所 |
 |---|---|
-| `GOOGLE_ACCESS_TOKEN`、または `GOOGLE_REFRESH_TOKEN` + `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | Search Console、GA4、Google 広告 |
-| `GOOGLE_ADS_DEVELOPER_TOKEN`、`GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Google 広告 |
-| `YOUTUBE_API_KEY` | YouTube Data API |
-| `META_ACCESS_TOKEN` | Meta 広告ライブラリ、Marketing API |
-| `IG_ACCESS_TOKEN` | Instagram インサイト |
-| `X_BEARER_TOKEN` | X API（有料） |
-| `OPENAI_API_KEY`、`PERPLEXITY_API_KEY` | AI 検索の API（有料） |
-| `WP_USER`、`WP_APP_PASSWORD` | WordPress への下書き保存 |
-| `MKT_TIMEZONE`（任意） | データ用リポジトリにタイムゾーンの設定がない場合に使うタイムゾーン |
+| Claude Code のクラウドセッション（claude.ai/code、および Claude のデスクトップアプリ・モバイルアプリから始めるクラウドセッション） | クラウド環境。下の表で可能なものは**ネットワークシークレット**、それ以外は**環境変数**に入れます。新しいセッションを始める画面で、メッセージ欄の下にある環境の選択から環境を編集します（公式ガイド: [クラウド環境を設定する](https://code.claude.com/docs/ja/cloud-environments)）。 |
+| 手元の Claude Code | シェルの環境変数（またはどのリポジトリにも含めない場所に置いた `.env`）。 |
+| Claude アプリのチャット（claude.ai） | 認証情報を保存できる場所は、公式ドキュメントでは見つかりませんでした。認証情報が必要な作業は、Claude Code のクラウドセッションで行ってください。 |
+
+ネットワークシークレットと環境変数の違いは次のとおりです。
+
+- **ネットワークシークレット**はセッションの外に保存されます。指定したホストへの通信にだけプロキシが付けるので、セッションの中には現れず、保存した後は値を再表示できません。1つのホストに付けられるのは1つだけです。
+- クラウド環境の**環境変数**は、その環境を使う人と、セッション内の Claude が読めます。自分だけが使う環境で、ネットワークシークレットにできない認証情報にだけ使ってください。
+
+スクリプトは認証情報を必ずリクエストのヘッダーで送り、URL には入れず、表示もしません。環境変数が未設定のときは認証情報を付けずに送るので、ネットワークシークレットがあればプロキシが付けます。
+
+### サービスごとの設定
+
+| サービス | 環境変数 | ネットワークシークレット（ホスト／ヘッダー名／プレフィックス） | 補足 |
+|---|---|---|---|
+| Search Console、GA4、Google 広告 | `GOOGLE_REFRESH_TOKEN`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` | 不可 | 更新トークンの交換でクライアントシークレットをリクエスト本文に入れて送るためです。アクセストークンは約1時間で切れます。 |
+| Google 広告の開発者トークン | `GOOGLE_ADS_DEVELOPER_TOKEN`（必要なら `GOOGLE_ADS_LOGIN_CUSTOMER_ID`） | `googleads.googleapis.com`／`developer-token`／なし | |
+| YouTube Data API | `YOUTUBE_API_KEY` | `www.googleapis.com`／`x-goog-api-key`／なし | |
+| Meta 広告、広告ライブラリ、Facebook ログイン経由の Instagram | `META_ACCESS_TOKEN`（Instagram に別のトークンを使う場合は `IG_ACCESS_TOKEN`） | `graph.facebook.com`／`Authorization`／`Bearer` | 1つのホストに1つなので、使う Meta 関連の作業すべての権限を1つのトークンに持たせます。 |
+| Instagram ログイン経由の Instagram（`graph.instagram.com`） | `IG_ACCESS_TOKEN` | 使わない | 公式リファレンスでは、このホストのトークンは URL のパラメーターで渡す方法しか示されていないためです。 |
+| X API（有料） | `X_BEARER_TOKEN` | `api.x.com`／`Authorization`／`Bearer` | |
+| OpenAI（有料） | `OPENAI_API_KEY` | `api.openai.com`／`Authorization`／`Bearer` | |
+| Perplexity（有料） | `PERPLEXITY_API_KEY` | `api.perplexity.ai`／`Authorization`／`Bearer` | |
+| WordPress | `WP_USER`、`WP_APP_PASSWORD` | 自社サイトのホスト／種類「ユーザー名とパスワード」 | ログイン用のパスワードではなく、アプリケーションパスワードを使います。 |
+| （任意） | `MKT_TIMEZONE` | | データ用リポジトリにタイムゾーンの設定がない場合に使うタイムゾーン。 |
+
+### 確認
+
+```
+python3 skills/mkt-00-context/scripts/mkt_common.py credentials            # 名前だけ：どの環境変数が設定済みか
+python3 skills/mkt-00-context/scripts/mkt_common.py credentials --probe    # 無料の読み取りを1回ずつ：google youtube meta openai
+python3 skills/mkt-00-context/scripts/mkt_common.py credentials --probe google --ga4-property 123456789
+```
+
+確認は環境変数でもネットワークシークレットでも同じように動きます。値は表示せず、有料の X と Perplexity は呼びません。
+
+### Google（Search Console・GA4・Google 広告）
+
+Search Console と GA4 を読み取り専用で使う手順です。画面の項目名は公式ドキュメントの英語表記で書いています。公式の OAuth 2.0 Playground の手順（[Google Ads API: OAuth Playground](https://developers.google.com/google-ads/api/docs/oauth/playground)）に基づいています。
+
+1. Google Cloud コンソールでプロジェクトを作り（既存でも可）、**Google Search Console API** と **Google Analytics Data API** を有効にします（04 を使う場合は **Google Ads API** も）。
+2. OAuth 同意画面をユーザーの種類 **External** で設定し、自分をテストユーザーに追加します。
+3. 種類が **Web application** の OAuth クライアント ID を作り、承認済みのリダイレクト URI に `https://developers.google.com/oauthplayground` を追加します。クライアント ID とクライアントシークレットを控えます。
+4. 同意画面の公開ステータス（Publishing status）を **In production** にします。**Testing** のままだと、更新トークンは7日で切れます。アプリが確認済みになるまでは、ログイン時に同意画面の前に「確認されていないアプリ」の画面が出ることがあります。
+5. OAuth 2.0 Playground を開き、歯車アイコンから **Use your own OAuth credentials** にチェックを入れ、クライアント ID とシークレットを入力します。
+6. Step 1 にスコープ `https://www.googleapis.com/auth/webmasters.readonly` と `https://www.googleapis.com/auth/analytics.readonly` を入力し（04 を使う場合だけ `https://www.googleapis.com/auth/adwords` も。Google 広告には読み取り専用のスコープがありません）、承認します。Step 2 でコードをトークンに交換し、更新トークン（Refresh token）を控えます。
+7. 公式の推奨どおり、OAuth クライアントから Playground のリダイレクト URI を削除します（リダイレクト URI は最低1つ残す必要があります）。
+8. `GOOGLE_REFRESH_TOKEN`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` を、自分だけが使うクラウド環境の環境変数に入れ、確認コマンドを実行します。
+
+漏れた場合は、Google アカウントのサードパーティ接続のページでこのアプリのアクセスを削除し、Google Cloud コンソールで OAuth クライアントを削除してください。読み取り専用のスコープなので、この認証情報で Search Console や GA4 のデータは読めますが、変更はできません。
+
+### そのほかのサービス
+
+- **YouTube:** Google Cloud コンソールで **YouTube Data API v3** を有効にし、API キーを作って、その API だけに使えるよう制限します。
+- **Meta:** 公式の [Marketing API の認証](https://developers.facebook.com/docs/marketing-api/get-started/authentication)ガイドのとおり、グラフ API エクスプローラでトークンを取得します。作業に必要な権限（`ads_read`、04 の配信状態の変更には `ads_management`、05 には Instagram インサイトの権限）を付けます。広告ライブラリ API には、公式ガイドにある本人確認も必要です。トークンの有効期限はアクセストークンデバッガーで確認し、切れる前に差し替えてください。
+- **X・OpenAI・Perplexity:** 各サービスの開発者向け画面でキーを作ります。どれも有料なので、スキルは特定の依頼であなたが金額を承認したときだけ使います。
+- **WordPress:** WordPress のユーザープロフィールでアプリケーションパスワードを作ります。
 
 ## 費用と安全性
 

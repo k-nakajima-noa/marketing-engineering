@@ -1,5 +1,7 @@
 """Tests for mkt-06 to mkt-15."""
 
+import json
+
 import pytest
 
 import mkt_common as mc
@@ -98,6 +100,17 @@ def test_wp_draft(product, data_repo, monkeypatch):
             return {"status": "publish"}
         return {"id": 5, "status": "draft", "link": "https://example.com/?p=5"}
 
+    with pytest.raises(mc.MktError, match="site_url"):
+        wp.save_draft(data_repo, "demo", "https://example.com", "T", "<p>x</p>", None, None, None, http=fake)
+    assert calls == []
+    cfg_path = product / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["site_url"] = "https://example.com/"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    for other in ("https://evil.example.net", "https://example.com.evil.net", "https://notexample.com"):
+        with pytest.raises(mc.MktError, match="subdomain"):
+            wp.save_draft(data_repo, "demo", other, "T", "<p>x</p>", None, None, None, http=fake)
+    assert calls == []
     r = wp.save_draft(data_repo, "demo", "https://example.com", "T", "<p>x</p>", "my-post", None, None, http=fake)
     assert r["post_id"] == 5 and calls[0][3]["status"] == "draft" and calls[0][2]["Authorization"].startswith("Basic ")
     assert calls[0][1] == "https://example.com/wp-json/wp/v2/posts"
@@ -107,6 +120,14 @@ def test_wp_draft(product, data_repo, monkeypatch):
         wp.save_draft(data_repo, "demo", "http://example.com", "T", "x", None, None, None, http=fake)
     with pytest.raises(mc.MktError, match="instead of draft"):
         wp.save_draft(data_repo, "demo", "https://example.com", "T", "x", None, None, None, http=lambda *a, **k: {"id": 1, "status": "publish"})
+    calls.clear()
+    wp.save_draft(data_repo, "demo", "https://blog.example.com", "T", "x", None, None, None, http=fake)
+    cfg["cms_site_url"] = "https://cms.other.org"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    with pytest.raises(mc.MktError, match="cms_site_url"):
+        wp.save_draft(data_repo, "demo", "https://example.com", "T", "x", None, None, None, http=fake)
+    wp.save_draft(data_repo, "demo", "https://cms.other.org", "T", "x", None, None, None, http=fake)
+    assert [c[1] for c in calls] == ["https://blog.example.com/wp-json/wp/v2/posts", "https://cms.other.org/wp-json/wp/v2/posts"]
 
 
 # --- mkt-08 ---

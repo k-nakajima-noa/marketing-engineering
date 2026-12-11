@@ -34,18 +34,13 @@ def _insights(api_version: str, account: str, since: str, until: str, conversion
         "time_range": json.dumps({"since": since, "until": until}),
         "limit": 500,
     }
-    token = mc.env_token("META_ACCESS_TOKEN")
-    if token:
-        params["access_token"] = token
     url: str | None = f"https://graph.facebook.com/{api_version}/act_{account}/insights"
     out: dict[str, dict] = {}
     query: dict[str, Any] | None = params
     while url:
-        resp = http("GET", url, params=query) or {}
+        resp = http("GET", url, headers=mc.meta_auth(), params=query) or {}
         for row in resp.get("data", []):
-            conv = sum(
-                int(float(a.get("value", 0))) for a in (row.get("actions") or []) if a.get("action_type") == conversion_action
-            )
+            conv = sum(int(float(a.get("value", 0))) for a in (row.get("actions") or []) if a.get("action_type") == conversion_action)
             clicks = int(row.get("clicks", 0))
             out[str(row["ad_id"])] = {
                 "name": row.get("ad_name", ""),
@@ -54,7 +49,7 @@ def _insights(api_version: str, account: str, since: str, until: str, conversion
                 "conversions": min(conv, clicks) if clicks else conv,
                 "spend": float(row.get("spend", 0) or 0),
             }
-        url = (resp.get("paging") or {}).get("next")
+        url = mc.next_page_url((resp.get("paging") or {}).get("next"), "graph.facebook.com")
         query = None
     return out
 

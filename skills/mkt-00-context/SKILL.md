@@ -53,8 +53,10 @@ Creates and maintains what every other mkt-* skill reads first. Works for produc
   - Setting names can change; if they differ, check the current official documentation.
 
 ### Credentials
-- Pass API keys and tokens through environment variables (named in each skill) or the environment's network secrets. Never write them in chat, in a repository or in logs.
-- If credentials are missing, check the official documentation and give the user concrete steps to get them.
+- Never ask the user to paste a key, token or password into chat, and never write one in a repository, a data file or a log. If the user pastes one anyway, do not use or repeat it: tell them to revoke it and set up a new one as below.
+- Where each credential goes, which ones can be network secrets (host, header and prefix), and how to get them are in the README's "Credentials" section (https://github.com/k-nakajima-noa/marketing-engineering#credentials). In Claude Code cloud environments prefer network secrets; use environment variables only for credentials that cannot be network secrets (Google OAuth), and only in an environment that the user alone uses. In Claude app chats there is no documented place to store credentials: do the free parts there and run the parts that need credentials in a Claude Code cloud session.
+- Check with `python3 scripts/mkt_common.py credentials` (names only) and `credentials --probe <services>` (one free read-only request each; it prints no values and never calls paid APIs). A network secret is invisible from the session, so only the probe can confirm it.
+- If credentials are missing or a probe fails, do not stop the work: continue with the free parts and give the user the concrete steps from the README for that service.
 
 ### Scheduled runs
 - Set them up only when the user asks, with the scheduling tool of the environment. The task prompt must name the data repository, the product, the skill, and say "do not use paid services; do not publish, post or send". Notify the user when it finishes.
@@ -113,6 +115,7 @@ Write answers in the user's words in `context.md`. Never fill a section by guess
 | `funnel_stages` | Ordered stage names, e.g. `["visit", "signup", "activate", "pay"]` | 02, 13, 15 |
 | `funnel_ga4_events` | Stage → GA4 event name, e.g. `{"visit": "session_start", "signup": "sign_up"}` | 02, 13 |
 | `cms` / `crm` / `payments` | Services in use | 07, 14, 02 |
+| `cms_site_url` | WordPress URL when it is not `site_url` or one of its subdomains; drafts and the password go only to this host | 07 |
 | `outreach_sender` | `name`, `organization`, `contact`, `optout_text` printed in every outreach message | 14 |
 | `outreach_daily_limit` | Most outreach messages per day (the user's choice) | 14 |
 | `lifecycle_rules_file` | Path (in the product repository) of the guidance rules | 15 |

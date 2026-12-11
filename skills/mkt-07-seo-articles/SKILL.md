@@ -51,8 +51,10 @@ description: Runs the SEO article workflow end to end - keyword research, search
   - Setting names can change; if they differ, check the current official documentation.
 
 ### Credentials
-- Pass API keys and tokens through environment variables (named in each skill) or the environment's network secrets. Never write them in chat, in a repository or in logs.
-- If credentials are missing, check the official documentation and give the user concrete steps to get them.
+- Never ask the user to paste a key, token or password into chat, and never write one in a repository, a data file or a log. If the user pastes one anyway, do not use or repeat it: tell them to revoke it and set up a new one as below.
+- Where each credential goes, which ones can be network secrets (host, header and prefix), and how to get them are in the README's "Credentials" section (https://github.com/k-nakajima-noa/marketing-engineering#credentials). In Claude Code cloud environments prefer network secrets; use environment variables only for credentials that cannot be network secrets (Google OAuth), and only in an environment that the user alone uses. In Claude app chats there is no documented place to store credentials: do the free parts there and run the parts that need credentials in a Claude Code cloud session.
+- Check with `python3 scripts/mkt_common.py credentials` (names only) and `credentials --probe <services>` (one free read-only request each; it prints no values and never calls paid APIs). A network secret is invisible from the session, so only the probe can confirm it.
+- If credentials are missing or a probe fails, do not stop the work: continue with the free parts and give the user the concrete steps from the README for that service.
 
 ### Scheduled runs
 - Set them up only when the user asks, with the scheduling tool of the environment. The task prompt must name the data repository, the product, the skill, and say "do not use paid services; do not publish, post or send". Notify the user when it finishes.
@@ -63,7 +65,7 @@ description: Runs the SEO article workflow end to end - keyword research, search
 <!-- END COMMON RULES -->
 
 ## Before you start
-- Needed config: `site_url`, `language`; `gsc_property` if the site is in Search Console; `cms`.
+- Needed config: `site_url`, `language`; `gsc_property` if the site is in Search Console; `cms`; `cms_site_url` if WordPress is on another host than `site_url` and its subdomains (`wp_draft.py` sends the password only to that site).
 - `python3 scripts/mkt_common.py check --data-repo <path> --product <slug> --require site_url language`
 
 ## Free route
@@ -76,7 +78,7 @@ description: Runs the SEO article workflow end to end - keyword research, search
 4. **Decide what to write (you).** Per article: target keyword group, the reader's question, what the top results do not answer (the gap), and which of your own cases, numbers or screenshots fill it. If you have nothing original to add, say so and do not write a copycat.
 5. **Write (you).** Follow `context.md` voice. Answer the main question early. Use headings that match how people search. Cite sources for facts. Add internal links to related pages on the site (read the sitemap or site pages). Propose a title and meta description. If a writing skill for search or AI-search visibility is installed, apply it too.
 6. **Save as a draft.**
-   - WordPress: `python3 scripts/wp_draft.py --data-repo <path> --product <slug> --site <URL> --title "<title>" --content-file article.html` (`WP_USER`, `WP_APP_PASSWORD`; always saved as a draft)
+   - WordPress: `python3 scripts/wp_draft.py --data-repo <path> --product <slug> --site <URL> --title "<title>" --content-file article.html` (`WP_USER` and `WP_APP_PASSWORD`, or a username-and-password network secret for the site's host; always saved as a draft)
    - Other CMSs: save the article under `drafts/mkt-07/<date>/` and give the user the steps for their CMS, or use its API to create a draft only.
 7. **Record.** History entry with the article, target keywords and how success will be measured (impressions, clicks and position for the target queries after 4-8 weeks, checked with mkt-09). Commit and push.
 

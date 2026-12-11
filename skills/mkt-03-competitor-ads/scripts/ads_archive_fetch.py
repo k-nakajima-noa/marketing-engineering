@@ -60,7 +60,9 @@ def to_rows(items: list[dict]) -> list[dict]:
     return rows
 
 
-def fetch(api_version: str, countries: list[str], page_ids: list[str], search_terms: str | None, active_status: str, limit: int, http=mc.http_json) -> list[dict]:
+def fetch(
+    api_version: str, countries: list[str], page_ids: list[str], search_terms: str | None, active_status: str, limit: int, http=mc.http_json
+) -> list[dict]:
     if not re.fullmatch(r"v\d+\.\d+", api_version):
         raise mc.MktError("--api-version must look like v25.0")
     if not countries:
@@ -80,16 +82,13 @@ def fetch(api_version: str, countries: list[str], page_ids: list[str], search_te
         params["search_page_ids"] = list_param(page_ids)
     if search_terms:
         params["search_terms"] = search_terms
-    token = mc.env_token("META_ACCESS_TOKEN")
-    if token:
-        params["access_token"] = token
     url: str | None = f"https://graph.facebook.com/{api_version}/ads_archive"
     query: dict[str, Any] | None = params
     items: list[dict] = []
     while url and len(items) < limit:
-        resp = http("GET", url, params=query) or {}
+        resp = http("GET", url, headers=mc.meta_auth(), params=query) or {}
         items.extend(resp.get("data", []))
-        url = (resp.get("paging") or {}).get("next")
+        url = mc.next_page_url((resp.get("paging") or {}).get("next"), "graph.facebook.com")
         query = None  # the "next" URL already carries the parameters
     return to_rows(items[:limit])
 

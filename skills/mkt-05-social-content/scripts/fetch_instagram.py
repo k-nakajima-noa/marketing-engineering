@@ -5,9 +5,13 @@ check the official "Instagram Media Insights" reference and pass them with --met
 The first metric that represents views (default name "views") fills metrics.views; "saved"
 fills saves and "shares" fills shares.
 
-Needs: an access token with insights permission for the account (IG_ACCESS_TOKEN or a network
-secret) and graph.facebook.com allowed (or graph.instagram.com with --host graph.instagram.com
-for Instagram Login tokens).
+Needs: an access token with insights permission for the account and the host allowed.
+- graph.facebook.com (Instagram API with Facebook Login, default): the token is sent in the
+  Authorization header. IG_ACCESS_TOKEN, else META_ACCESS_TOKEN, else a network secret for
+  graph.facebook.com (one token can carry both the ads and the Instagram permissions).
+- graph.instagram.com (Instagram API with Instagram Login, --host graph.instagram.com): the
+  official reference shows the token only as the access_token query parameter, so this host
+  needs IG_ACCESS_TOKEN as an environment variable; a network secret is not used.
 
 Usage:
   python3 fetch_instagram.py --data-repo PATH --product SLUG --api-version v25.0 --ig-user-id 1784... \
@@ -32,7 +36,20 @@ HOSTS = {"graph.facebook.com", "graph.instagram.com"}
 MAP = {"views": "views", "saved": "saves", "shares": "shares"}
 
 
-def fetch(api_version: str, ig_user_id: str, limit: int, metrics: list[str], host: str = "graph.facebook.com", http=mc.http_json) -> list[dict]:
+def _auth(host: str) -> tuple[dict, dict]:
+    """(headers, query parameters) that carry the token for the host."""
+    if host == "graph.instagram.com":
+        token = mc.env_token("IG_ACCESS_TOKEN")
+        if not token:
+            raise mc.MktError("graph.instagram.com needs IG_ACCESS_TOKEN set as an environment variable")
+        return {}, {"access_token": token}
+    token = mc.env_token("IG_ACCESS_TOKEN") or mc.env_token("META_ACCESS_TOKEN")
+    return ({"Authorization": f"Bearer {token}"} if token else {}), {}
+
+
+def fetch(
+    api_version: str, ig_user_id: str, limit: int, metrics: list[str], host: str = "graph.facebook.com", http=mc.http_json
+) -> list[dict]:
     if not re.fullmatch(r"v\d+\.\d+", api_version):
         raise mc.MktError("--api-version must look like v25.0")
     if not re.fullmatch(r"\d+", ig_user_id):
@@ -42,18 +59,18 @@ def fetch(api_version: str, ig_user_id: str, limit: int, metrics: list[str], hos
     if not 1 <= limit <= 200:
         raise mc.MktError("--limit must be between 1 and 200")
     base = f"https://{host}/{api_version}"
-    auth = {"access_token": t} if (t := mc.env_token("IG_ACCESS_TOKEN")) else {}
+    headers, auth = _auth(host)
     media: list[dict] = []
     url: str | None = f"{base}/{ig_user_id}/media"
     params: dict | None = {"fields": "id,caption,media_type,permalink,timestamp,like_count,comments_count", "limit": min(limit, 50), **auth}
     while url and len(media) < limit:
-        resp = http("GET", url, params=params) or {}
+        resp = http("GET", url, headers=headers, params=params) or {}
         media += resp.get("data", [])
-        url = (resp.get("paging") or {}).get("next")
+        url = mc.next_page_url((resp.get("paging") or {}).get("next"), host)
         params = None
     posts = []
     for m in media[:limit]:
-        ins = http("GET", f"{base}/{m['id']}/insights", params={"metric": ",".join(metrics), **auth}) or {}
+        ins = http("GET", f"{base}/{m['id']}/insights", headers=headers, params={"metric": ",".join(metrics), **auth}) or {}
         values = {}
         for item in ins.get("data", []):
             if "total_value" in item:

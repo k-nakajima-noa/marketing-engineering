@@ -37,7 +37,9 @@ def _ids(text: str) -> list[str]:
     return ids
 
 
-def apply(data_repo: str, product: str, api_version: str, pause: list[str], resume: list[str], approved: str, http=mc.http_json) -> list[dict]:
+def apply(
+    data_repo: str, product: str, api_version: str, pause: list[str], resume: list[str], approved: str, http=mc.http_json
+) -> list[dict]:
     pdir = mc.require_product(data_repo, product)
     if not re.fullmatch(r"v\d+\.\d+", api_version):
         raise mc.MktError("--api-version must look like v25.0")
@@ -47,15 +49,11 @@ def apply(data_repo: str, product: str, api_version: str, pause: list[str], resu
         raise mc.MktError("Nothing to change")
     if set(pause) & set(resume):
         raise mc.MktError("The same ad cannot be paused and resumed")
-    token = mc.env_token("META_ACCESS_TOKEN")
     done = []
     try:
         for status, ids in (("PAUSED", pause), ("ACTIVE", resume)):
             for aid in ids:
-                params = {"status": status}
-                if token:
-                    params["access_token"] = token
-                http("POST", f"https://graph.facebook.com/{api_version}/{aid}", params=params)
+                http("POST", f"https://graph.facebook.com/{api_version}/{aid}", headers=mc.meta_auth(), params={"status": status})
                 done.append({"ad_id": aid, "status": status})
     finally:
         if done:

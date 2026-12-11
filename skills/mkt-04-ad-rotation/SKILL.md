@@ -51,8 +51,10 @@ description: Tracks your own ads' conversion rate and cost per acquisition, dete
   - Setting names can change; if they differ, check the current official documentation.
 
 ### Credentials
-- Pass API keys and tokens through environment variables (named in each skill) or the environment's network secrets. Never write them in chat, in a repository or in logs.
-- If credentials are missing, check the official documentation and give the user concrete steps to get them.
+- Never ask the user to paste a key, token or password into chat, and never write one in a repository, a data file or a log. If the user pastes one anyway, do not use or repeat it: tell them to revoke it and set up a new one as below.
+- Where each credential goes, which ones can be network secrets (host, header and prefix), and how to get them are in the README's "Credentials" section (https://github.com/k-nakajima-noa/marketing-engineering#credentials). In Claude Code cloud environments prefer network secrets; use environment variables only for credentials that cannot be network secrets (Google OAuth), and only in an environment that the user alone uses. In Claude app chats there is no documented place to store credentials: do the free parts there and run the parts that need credentials in a Claude Code cloud session.
+- Check with `python3 scripts/mkt_common.py credentials` (names only) and `credentials --probe <services>` (one free read-only request each; it prints no values and never calls paid APIs). A network secret is invisible from the session, so only the probe can confirm it.
+- If credentials are missing or a probe fails, do not stop the work: continue with the free parts and give the user the concrete steps from the README for that service.
 
 ### Scheduled runs
 - Set them up only when the user asks, with the scheduling tool of the environment. The task prompt must name the data repository, the product, the skill, and say "do not use paid services; do not publish, post or send". Notify the user when it finishes.
@@ -69,8 +71,8 @@ description: Tracks your own ads' conversion rate and cost per acquisition, dete
 
 ## Free route (also for scheduled runs)
 1. **Fetch** your ads' results for both periods. The platforms' reporting APIs have no per-call fee (the ads themselves cost money):
-   - Meta: `python3 scripts/fetch_meta_ads.py --data-repo <path> --product <slug> --api-version <current> --ad-account <id> --baseline <range> --recent <range> --conversion-action <action type> --out ads.json` (`META_ACCESS_TOKEN` with ads_read, `graph.facebook.com` allowed)
-   - Google Ads: `python3 scripts/fetch_google_ads.py --data-repo <path> --product <slug> --api-version <current> --customer-id <id> --baseline <range> --recent <range> --out ads.json` (`GOOGLE_ADS_DEVELOPER_TOKEN`, Google OAuth credentials, `googleads.googleapis.com` allowed)
+   - Meta: `python3 scripts/fetch_meta_ads.py --data-repo <path> --product <slug> --api-version <current> --ad-account <id> --baseline <range> --recent <range> --conversion-action <action type> --out ads.json` (`META_ACCESS_TOKEN` or a network secret for `graph.facebook.com`, with ads_read; `graph.facebook.com` allowed)
+   - Google Ads: `python3 scripts/fetch_google_ads.py --data-repo <path> --product <slug> --api-version <current> --customer-id <id> --baseline <range> --recent <range> --out ads.json` (Google OAuth credentials with the adwords scope, the developer token as `GOOGLE_ADS_DEVELOPER_TOKEN` or a network secret, `googleads.googleapis.com` allowed; see the README's Credentials section)
    - Other platforms: export a report and convert it to the same JSON shape (see `fatigue.py --help`).
    - Check the current API versions in the official documentation before running.
 2. **Detect.** `python3 scripts/fatigue.py --data-repo <path> --product <slug> --input ads.json`
@@ -79,7 +81,7 @@ description: Tracks your own ads' conversion rate and cost per acquisition, dete
 
 ## Applying a swap (after approval in chat)
 - Show exactly which ads will be paused and which prepared ads will be resumed, and that budgets do not change.
-- Meta: `python3 scripts/set_meta_ad_status.py --data-repo <path> --product <slug> --api-version <current> --pause <ids> --resume <ids> --approved "<the user's approval in their words>"` (`META_ACCESS_TOKEN` with ads_management).
+- Meta: `python3 scripts/set_meta_ad_status.py --data-repo <path> --product <slug> --api-version <current> --pause <ids> --resume <ids> --approved "<the user's approval in their words>"` (`META_ACCESS_TOKEN` or a network secret for `graph.facebook.com`, with ads_management).
 - Other platforms: give the user the exact steps in their ads manager, or use the platform's API only to change the status of existing ads.
 - Never change budgets, bids or targeting. A budget change follows the money rules.
 

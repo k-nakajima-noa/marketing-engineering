@@ -47,6 +47,7 @@ DEFAULT_CONFIG = {
     "funnel_stages": [],
     "funnel_ga4_events": {},
     "cms": "",
+    "cms_site_url": "",
     "crm": "",
     "payments": "",
     "outreach_sender": {"name": "", "organization": "", "contact": "", "optout_text": ""},
