@@ -1,0 +1,105 @@
+"""Fetch recent public videos and their statistics for YouTube channels (free within the daily quota).
+
+Uses channels.list (uploads playlist), playlistItems.list and videos.list, which cost 1 quota
+unit per call (search.list is not used). Output is the post_rank.py input format.
+
+Needs: YOUTUBE_API_KEY (an API key from a Google Cloud project with the YouTube Data API v3
+enabled) and *.googleapis.com allowed.
+
+Usage:
+  python3 fetch_youtube.py --data-repo PATH --product SLUG --channel-ids UCxxx,UCyyy [--per-channel 30] --out posts.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+for _p in (_HERE, _HERE.parents[2] / "lib"):
+    if (_p / "mkt_common.py").is_file():
+        sys.path.insert(0, str(_p))
+        break
+import mkt_common as mc  # noqa: E402
+
+API = "https://www.googleapis.com/youtube/v3"
+
+
+def _key_params() -> dict:
+    key = mc.env_token("YOUTUBE_API_KEY")
+    return {"key": key} if key else {}
+
+
+def fetch(channel_ids: list[str], per_channel: int, http=mc.http_json) -> list[dict]:
+    if not channel_ids:
+        raise mc.MktError("Give at least one channel ID")
+    for c in channel_ids:
+        if not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", c):
+            raise mc.MktError(f"Not a YouTube channel ID: {c}")
+    if not 1 <= per_channel <= 200:
+        raise mc.MktError("--per-channel must be between 1 and 200")
+    resp = http("GET", f"{API}/channels", params={"part": "contentDetails,statistics,snippet", "id": ",".join(channel_ids), **_key_params()}) or {}
+    posts = []
+    for ch in resp.get("items", []):
+        uploads = ((ch.get("contentDetails") or {}).get("relatedPlaylists") or {}).get("uploads")
+        followers = int((ch.get("statistics") or {}).get("subscriberCount", 0) or 0)
+        title = (ch.get("snippet") or {}).get("title", ch.get("id"))
+        if not uploads:
+            continue
+        ids: list[str] = []
+        token = None
+        while len(ids) < per_channel:
+            params = {"part": "contentDetails", "playlistId": uploads, "maxResults": min(50, per_channel - len(ids)), **_key_params()}
+            if token:
+                params["pageToken"] = token
+            page = http("GET", f"{API}/playlistItems", params=params) or {}
+            ids += [it["contentDetails"]["videoId"] for it in page.get("items", [])]
+            token = page.get("nextPageToken")
+            if not token:
+                break
+        for i in range(0, len(ids), 50):
+            vids = http("GET", f"{API}/videos", params={"part": "snippet,statistics", "id": ",".join(ids[i : i + 50]), **_key_params()}) or {}
+            for v in vids.get("items", []):
+                s = v.get("statistics") or {}
+                posts.append(
+                    {
+                        "platform": "youtube",
+                        "account": title,
+                        "post_id": v["id"],
+                        "url": f"https://www.youtube.com/watch?v={v['id']}",
+                        "text": (v.get("snippet") or {}).get("title", ""),
+                        "posted_at": ((v.get("snippet") or {}).get("publishedAt") or "")[:10],
+                        "followers": followers,
+                        "metrics": {
+                            "views": int(s.get("viewCount", 0) or 0),
+                            "likes": int(s.get("likeCount", 0) or 0),
+                            "comments": int(s.get("commentCount", 0) or 0),
+                        },
+                        "tags": [],
+                    }
+                )
+    return posts
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data-repo", required=True)
+    ap.add_argument("--product", required=True)
+    ap.add_argument("--channel-ids", required=True)
+    ap.add_argument("--per-channel", type=int, default=30)
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+    try:
+        mc.require_product(args.data_repo, args.product)
+        posts = fetch([c.strip() for c in args.channel_ids.split(",") if c.strip()], args.per_channel)
+        mc.write_json(args.out, posts)
+    except mc.MktError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(2)
+    print(f"Saved {len(posts)} videos: {args.out}")
+
+
+if __name__ == "__main__":
+    main()

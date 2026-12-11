@@ -1,0 +1,15 @@
+# build output
+dist/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# data must never be committed here; it belongs in your private data repository
+products/
+mkt-data.json
+
+# credentials
+.env
+.env.*
+*.pem
+credentials*.json

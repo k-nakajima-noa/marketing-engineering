@@ -1,0 +1,19 @@
+[project]
+name = "marketing-engineering-skills"
+version = "0.1.0"
+description = "Marketing engineering skills for Claude (scripts use only the Python standard library)"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 140
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "UP", "SIM", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003", "SIM108", "B905", "RUF043", "E731"]
+

@@ -1,0 +1,14 @@
+{
+  "name": "marketing-engineering",
+  "displayName": "Marketing Engineering",
+  "version": "0.1.0",
+  "description": "Sixteen skills that turn marketing work into repeatable systems: competitor watch, growth analysis, ads, social, SEO, AI search citations, conversion, outreach and lifecycle. Deterministic work runs in bundled Python scripts; judgement stays with Claude and approval stays with you. Paid services are never used without your explicit approval (default limit 0).",
+  "author": {
+    "name": "k-nakajima-noa",
+    "url": "https://github.com/k-nakajima-noa"
+  },
+  "homepage": "https://github.com/k-nakajima-noa/marketing-engineering",
+  "repository": "https://github.com/k-nakajima-noa/marketing-engineering",
+  "license": "Apache-2.0",
+  "keywords": ["marketing", "growth", "seo", "geo", "llmo", "ads", "social-media", "analytics", "skills"]
+}

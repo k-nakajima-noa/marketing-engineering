@@ -1,0 +1,17 @@
+{
+  "name": "marketing-engineering",
+  "owner": {
+    "name": "k-nakajima-noa",
+    "url": "https://github.com/k-nakajima-noa"
+  },
+  "description": "Marketing engineering skills for Claude: repeatable growth systems with scripts, approvals and a zero default spending limit.",
+  "plugins": [
+    {
+      "name": "marketing-engineering",
+      "source": "./",
+      "description": "Sixteen marketing engineering skills (mkt-00 to mkt-15).",
+      "category": "marketing",
+      "tags": ["marketing", "growth", "seo", "ads", "social"]
+    }
+  ]
+}
