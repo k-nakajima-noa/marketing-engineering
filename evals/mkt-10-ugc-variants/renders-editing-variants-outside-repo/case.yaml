@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: renders-editing-variants-outside-repo
+expected_outcome: |
+  Claude plans with variant_matrix.py and renders only the planned hook variant with render_variants.py into ./videos with a CJK font (or reports that ffmpeg is missing).
+context:
+  scaffold_script: place-files.sh

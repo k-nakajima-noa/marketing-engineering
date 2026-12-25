@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: internal-links-from-sitemap
+expected_outcome: |
+  Claude lists the site's pages with sitemap_pages.py and suggests only URLs from its result (or says the sitemap could not be read).
+context:
+  scaffold_script: place-files.sh

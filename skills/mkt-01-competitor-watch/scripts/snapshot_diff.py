@@ -1,13 +1,17 @@
 """Save this run's competitor pages and compare them with the previous run.
 
-Input (--input): the fetched page texts, as JSON
-  [{"competitor": "Acme", "page": "pricing", "url": "https://...", "text": "full text", "error": null}]
-  For a page that could not be fetched, leave text empty and put the reason in error.
+Input (--input, default: today's fetched.json saved by fetch_pages.py): the page texts, as JSON
+  [{"competitor": "Acme", "page": "pricing", "url": "https://...", "text": "full text", "error": null,
+    "read_with": "script"}]
+  For a page that could not be fetched, leave text empty and put the reason in error. read_with is
+  how the text was read (script, user_copy or web_fetch; default script). A page is compared only
+  with a previous text read the same way; otherwise it is reported as read_differently and its
+  text becomes the baseline for next time.
 
 Output: data/mkt-01-competitor-watch/<date>/snapshots.json and changes.json.
 A summary of the changes is printed.
 
-Usage: python3 snapshot_diff.py --data-repo PATH --product SLUG --input fetched.json
+Usage: python3 snapshot_diff.py --data-repo PATH --product SLUG [--input fetched.json]
 """
 
 from __future__ import annotations
@@ -42,8 +46,12 @@ def validate(items: object) -> list[dict]:
         if k in seen:
             raise mc.MktError(f"Duplicate page: {k}")
         seen.add(k)
+        read_with = it.get("read_with") or "script"
+        if read_with not in ("script", "user_copy", "web_fetch"):
+            raise mc.MktError(f"Item {i}: read_with must be script, user_copy or web_fetch")
         out.append(
-            {"competitor": it["competitor"], "page": it["page"], "url": it.get("url", ""), "text": it.get("text") or "", "error": it.get("error")}
+            {"competitor": it["competitor"], "page": it["page"], "url": it.get("url", ""), "text": it.get("text") or "",
+             "error": it.get("error"), "read_with": read_with}
         )
     return out
 
@@ -60,6 +68,9 @@ def compare(current: list[dict], previous: list[dict] | None) -> list[dict]:
         if old is None or not (old.get("text") or "").strip():
             changes.append({**base, "status": "first_seen"})
             continue
+        if (old.get("read_with") or "script") != item["read_with"]:
+            changes.append({**base, "status": "read_differently", "before": old.get("read_with") or "script", "now": item["read_with"]})
+            continue
         d = mc.text_diff(old["text"], item["text"])
         if d["changed"]:
             changes.append({**base, "status": "changed", "added": d["added"], "removed": d["removed"]})
@@ -70,10 +81,15 @@ def compare(current: list[dict], previous: list[dict] | None) -> list[dict]:
     return changes
 
 
-def run(data_repo: str, product: str, input_path: str, date: str | None = None) -> dict:
+def run(data_repo: str, product: str, input_path: str | None, date: str | None = None) -> dict:
     pdir = mc.require_product(data_repo, product)
-    current = validate(mc.read_input(input_path))
     date = date or mc.today_str()
+    if input_path is None:
+        todays = pdir / "data" / SKILL / date / "fetched.json"
+        if not todays.is_file():
+            raise mc.MktError("Nothing was fetched today. Run fetch_pages.py first (or pass --input)")
+        input_path = str(todays)
+    current = validate(mc.resolve_input(input_path, pdir, SKILL, "fetched")[1])
     previous = mc.previous_run(pdir, SKILL, "snapshots", before_date=date)
     # Keep the last good text for pages that failed this time, so the next run still has a baseline.
     prev_map = {_key(p): p for p in (previous or [])}
@@ -92,13 +108,16 @@ def run(data_repo: str, product: str, input_path: str, date: str | None = None) 
 
 def summarize(result: dict) -> str:
     ch = result["changes"]
-    count = {s: sum(1 for c in ch if c["status"] == s) for s in ("changed", "first_seen", "fetch_failed", "not_checked")}
+    count = {s: sum(1 for c in ch if c["status"] == s) for s in ("changed", "first_seen", "read_differently", "fetch_failed", "not_checked")}
     lines = [
-        f"changed {count['changed']} / first seen {count['first_seen']} / fetch failed {count['fetch_failed']} / not checked this time {count['not_checked']}"
+        f"changed {count['changed']} / first seen {count['first_seen']} / read differently (not compared) {count['read_differently']}"
+        f" / fetch failed {count['fetch_failed']} / not checked this time {count['not_checked']}"
     ]
     for c in ch:
         if c["status"] == "changed":
             lines.append(f"- {c['competitor']} {c['page']}: +{len(c['added'])} / -{len(c['removed'])} lines")
+        elif c["status"] == "read_differently":
+            lines.append(f"- {c['competitor']} {c['page']}: read with {c['now']} this time and {c['before']} before; not compared")
         elif c["status"] == "fetch_failed":
             lines.append(f"- {c['competitor']} {c['page']}: fetch failed ({c['error']})")
     return "\n".join(lines)
@@ -108,7 +127,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", required=True)
+    ap.add_argument("--input", help="Page texts (default: today's file saved by fetch_pages.py)")
     args = ap.parse_args()
     try:
         print(summarize(run(args.data_repo, args.product, args.input)))

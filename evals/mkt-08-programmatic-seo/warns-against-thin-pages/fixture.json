@@ -1,0 +1,6 @@
+{
+  "config": {
+    "site_url": "https://demo.example",
+    "gsc_property": "sc-domain:demo.example"
+  }
+}

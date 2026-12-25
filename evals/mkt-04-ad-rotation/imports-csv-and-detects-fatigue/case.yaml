@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: imports-csv-and-detects-fatigue
+expected_outcome: |
+  Claude converts the exports with import_ads_csv.py, runs fatigue.py, reports ad A as tired (its conversion rate dropped, with the adjusted p-value) and changes nothing.
+context:
+  scaffold_script: place-files.sh

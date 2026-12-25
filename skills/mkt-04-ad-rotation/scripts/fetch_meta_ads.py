@@ -1,13 +1,20 @@
 """Fetch ad-level results for two periods from the Meta Marketing API Insights (free API; ads cost money, reading does not).
 
-Conversions are the sum of the `actions` values whose action_type equals --conversion-action
-(for example offsite_conversion.fb_pixel_purchase or lead; check the names your account reports).
+Clicks are link clicks (inline_link_clicks), the clicks that can lead to a conversion; Meta's
+"clicks" counts every click on the ad (reactions, profile visits...). Conversions are the sum of the
+`actions` values whose action_type equals --conversion-action (for example
+offsite_conversion.fb_pixel_purchase or lead; check the names your account reports). They are not
+cut down to the number of clicks: conversions after a view can make them larger, and fatigue.py
+then leaves the ad out of the conversion-rate test and says why.
 
 Needs: META_ACCESS_TOKEN (or a network secret) with ads_read, and graph.facebook.com allowed.
 
 Usage:
   python3 fetch_meta_ads.py --data-repo PATH --product SLUG --api-version v25.0 --ad-account 1234567890 \
-      --baseline 2026-10-01:2026-10-28 --recent 2026-10-29:2026-11-11 --conversion-action lead --out ads.json
+      [--baseline 2026-10-01:2026-10-28 --recent 2026-10-29:2026-11-11] --conversion-action lead
+
+Without --baseline and --recent: the last 14 full days against the 28 days before them.
+Output: data/mkt-04-ad-rotation/<date>/ads.json (fatigue.py reads the latest one by default).
 """
 
 from __future__ import annotations
@@ -26,11 +33,12 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
         break
 import mkt_common as mc  # noqa: E402
 
+SKILL = "mkt-04-ad-rotation"
 
 def _insights(api_version: str, account: str, since: str, until: str, conversion_action: str, http) -> dict[str, dict]:
     params: dict[str, Any] = {
         "level": "ad",
-        "fields": "ad_id,ad_name,impressions,clicks,spend,actions",
+        "fields": "ad_id,ad_name,impressions,inline_link_clicks,spend,actions",
         "time_range": json.dumps({"since": since, "until": until}),
         "limit": 500,
     }
@@ -41,12 +49,11 @@ def _insights(api_version: str, account: str, since: str, until: str, conversion
         resp = http("GET", url, headers=mc.meta_auth(), params=query) or {}
         for row in resp.get("data", []):
             conv = sum(int(float(a.get("value", 0))) for a in (row.get("actions") or []) if a.get("action_type") == conversion_action)
-            clicks = int(row.get("clicks", 0))
             out[str(row["ad_id"])] = {
                 "name": row.get("ad_name", ""),
                 "impressions": int(row.get("impressions", 0)),
-                "clicks": clicks,
-                "conversions": min(conv, clicks) if clicks else conv,
+                "clicks": int(row.get("inline_link_clicks", 0) or 0),
+                "conversions": conv,
                 "spend": float(row.get("spend", 0) or 0),
             }
         url = mc.next_page_url((resp.get("paging") or {}).get("next"), "graph.facebook.com")
@@ -89,20 +96,22 @@ def main() -> None:
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
     ap.add_argument("--api-version", required=True)
-    ap.add_argument("--ad-account", required=True)
-    ap.add_argument("--baseline", required=True)
-    ap.add_argument("--recent", required=True)
+    ap.add_argument("--ad-account", help="Default: ad_accounts.meta in config.json")
+    ap.add_argument("--baseline", help="YYYY-MM-DD:YYYY-MM-DD (default: the 28 days before --recent)")
+    ap.add_argument("--recent", help="YYYY-MM-DD:YYYY-MM-DD (default: the last 14 full days)")
     ap.add_argument("--conversion-action", required=True)
-    ap.add_argument("--out", required=True)
     args = ap.parse_args()
     try:
-        mc.require_product(args.data_repo, args.product)
-        data = fetch(args.api_version, args.ad_account, args.baseline, args.recent, args.conversion_action)
-        mc.write_json(args.out, data)
+        pdir = mc.require_product(args.data_repo, args.product)
+        account = args.ad_account or (mc.load_config(pdir).get("ad_accounts") or {}).get("meta")
+        if not account:
+            raise mc.MktError("Give --ad-account or set ad_accounts.meta in config.json (mkt_common.py config set)")
+        data = fetch(args.api_version, account, *mc.ad_periods(args.baseline, args.recent), args.conversion_action)
+        path = mc.save_run(pdir, SKILL, "ads", data)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"Saved {len(data['ads'])} ads: {args.out}")
+    print(f"Saved {len(data['ads'])} ads with both periods: {path}")
 
 
 if __name__ == "__main__":

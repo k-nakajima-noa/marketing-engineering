@@ -1,0 +1,33 @@
+{
+  "config": {
+    "competitors": [
+      {
+        "name": "Acme",
+        "urls": {
+          "pricing": "https://acme.example/pricing",
+          "releases": "https://acme.example/releases"
+        },
+        "aliases": []
+      },
+      {
+        "name": "Beta",
+        "urls": {
+          "top": "https://beta.example"
+        },
+        "aliases": []
+      }
+    ]
+  },
+  "runs": [],
+  "history": [],
+  "targets": [
+    {
+      "outlet": "CRM Blog",
+      "url": "https://blog.example/best-crm",
+      "type": "comparison_article",
+      "why": "lists Acme and Beta",
+      "contact": "https://blog.example/contact",
+      "status": "pitched"
+    }
+  ]
+}

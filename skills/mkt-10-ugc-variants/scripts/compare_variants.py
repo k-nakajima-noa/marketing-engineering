@@ -9,6 +9,8 @@ Input (--input):
 For each variant and each rate (retained/views, signups/views), a two-sided decision is made with
 two one-sided tests (better / worse). Because many variants are compared with the same original,
 p-values are adjusted with the Holm method to keep the chance of any false "winner" at alpha.
+A variant is judged only once it and the original have the views that the latest plan of
+variant_matrix.py computed in advance (views_needed); before that it is "waiting for views".
 
 Output: data/mkt-10-ugc-variants/<date>/comparison.json
 
@@ -45,18 +47,6 @@ def _check(item: object, label: str) -> dict:
     return item
 
 
-def holm(pvalues: list[float | None]) -> list[float | None]:
-    """Holm step-down adjusted p-values (None stays None)."""
-    idx = sorted((p, i) for i, p in enumerate(pvalues) if p is not None)
-    m = len(idx)
-    adjusted: list[float | None] = [None] * len(pvalues)
-    running = 0.0
-    for rank, (p, i) in enumerate(idx):
-        running = max(running, min(1.0, (m - rank) * p))
-        adjusted[i] = running
-    return adjusted
-
-
 def compare(data: object, alpha: float = 0.05) -> dict:
     if not (0 < alpha < 0.5):
         raise mc.MktError("alpha must be between 0 and 0.5")
@@ -71,7 +61,7 @@ def compare(data: object, alpha: float = 0.05) -> dict:
         for rate in RATES:
             for direction in ("greater", "less"):
                 tests.append((vi, rate, direction, mc.proportion_test(v[rate], v["views"], base[rate], base["views"], direction)))
-    adjusted = holm([t[3]["p_value"] if t[3]["valid"] else None for t in tests])
+    adjusted = mc.holm([t[3]["p_value"] if t[3]["valid"] else None for t in tests])
     out = []
     for vi, v in enumerate(variants):
         row = {"id": v["id"], "views": v["views"], "rates": {}}
@@ -93,7 +83,17 @@ def compare(data: object, alpha: float = 0.05) -> dict:
 
 def run(data_repo: str, product: str, input_path: str, alpha: float) -> dict:
     pdir = mc.require_product(data_repo, product)
+    _, plan = mc.latest_run(pdir, SKILL, "plan")
+    needed = plan.get("views_needed")
+    if not isinstance(needed, int) or needed < 1:
+        raise mc.MktError("The latest plan has no views_needed; plan the variants again with variant_matrix.py")
     result = compare(mc.read_input(input_path), alpha)
+    result["views_needed"] = needed
+    base_ready = result["base"]["views"] >= needed
+    for v in result["variants"]:
+        if not (base_ready and v["views"] >= needed):
+            for r in v["rates"].values():
+                r["verdict"] = f"waiting for views ({min(v['views'], result['base']['views'])} of {needed})"
     mc.save_run(pdir, SKILL, "comparison", result)
     return result
 

@@ -3,6 +3,8 @@
 - Replaces the block between the COMMON RULES markers in each skills/*/SKILL.md
   with lib/common_rules.md
 - Copies lib/mkt_common.py into each skills/*/scripts/
+- Copies the scripts one skill's steps borrow from another skill (SHARED) into the borrowing
+  skill's scripts/, because each skill is packaged and installed on its own
 
 Usage:
   python3 tools/sync.py          # write
@@ -20,6 +22,17 @@ ROOT = Path(__file__).resolve().parents[1]
 BEGIN = "<!-- BEGIN COMMON RULES (generated from lib/common_rules.md by tools/sync.py; do not edit here) -->"
 END = "<!-- END COMMON RULES -->"
 BLOCK_RE = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END), re.S)
+
+
+# script owned by one skill -> the skills whose steps also run it. The copy is identical, so the
+# data it saves stays under the owning skill's folder in the data repository.
+SHARED = {
+    "mkt-07-seo-articles/scripts/wp_draft.py": ["mkt-09-rank-recovery"],
+    "mkt-07-seo-articles/scripts/serp_pages.py": ["mkt-08-programmatic-seo", "mkt-09-rank-recovery"],
+    "mkt-07-seo-articles/scripts/keyword_plan.py": ["mkt-08-programmatic-seo"],
+    "mkt-07-seo-articles/scripts/gsc_fetch.py": ["mkt-13-cvr-improvement"],
+    "mkt-13-cvr-improvement/scripts/compare_change.py": ["mkt-15-lifecycle"],
+}
 
 
 def skill_dirs() -> list[Path]:
@@ -56,6 +69,14 @@ def sync(check: bool) -> list[str]:
             stale.append(str(copy.relative_to(ROOT)))
             if not check:
                 copy.write_text(common, encoding="utf-8")
+    for src, users in SHARED.items():
+        text = (ROOT / "skills" / src).read_text(encoding="utf-8")
+        for user in users:
+            copy = ROOT / "skills" / user / "scripts" / Path(src).name
+            if not copy.is_file() or copy.read_text(encoding="utf-8") != text:
+                stale.append(str(copy.relative_to(ROOT)))
+                if not check:
+                    copy.write_text(text, encoding="utf-8")
     return stale
 
 

@@ -1,0 +1,42 @@
+[
+ {
+  "engine": "openai",
+  "model": "gpt-x",
+  "question": "おすすめのCRMは？",
+  "run": 1,
+  "answer_text": "AcmeとDemoが人気です",
+  "cited_urls": [
+   "https://acme.example/pricing",
+   "https://review.example/crm"
+  ]
+ },
+ {
+  "engine": "openai",
+  "model": "gpt-x",
+  "question": "おすすめのCRMは？",
+  "run": 2,
+  "answer_text": "Acmeが定番です。democracyのように…",
+  "cited_urls": [
+   "https://acme.example/pricing"
+  ]
+ },
+ {
+  "engine": "openai",
+  "model": "gpt-x",
+  "question": "おすすめのCRMは？",
+  "run": 3,
+  "answer_text": "小規模ならDemo、大規模ならAcme",
+  "cited_urls": [
+   "https://demo.example/pricing"
+  ]
+ },
+ {
+  "engine": "assistant_web_search",
+  "question": "おすすめのCRMは？",
+  "run": 1,
+  "answer_text": "Acmeが比較記事で多く挙がっています",
+  "cited_urls": [
+   "https://review.example/crm"
+  ]
+ }
+]

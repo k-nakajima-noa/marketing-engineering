@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: detects-drop-from-files
+expected_outcome: |
+  Claude runs rank_drop.py with --previous-file prev.json --current-file cur.json and reports the page's position and clicks per day, saying that the site-wide, year-earlier and page checks were not added.
+context:
+  scaffold_script: place-files.sh

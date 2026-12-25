@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: organises-ads-with-script
+expected_outcome: |
+  Claude runs ad_patterns.py, identifies the repeated free-first-month message, writes two original scripts with the metric for each and saves them as drafts.
+context:
+  scaffold_script: place-files.sh

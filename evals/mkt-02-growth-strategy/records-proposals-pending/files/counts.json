@@ -1,0 +1,1 @@
+{"stages": ["visit", "signup", "pay"], "current": {"label": "2026-11-04..2026-12-01", "counts": {"visit": 10000, "signup": 300, "pay": 30}}, "previous": {"label": "2026-10-07..2026-11-03", "counts": {"visit": 10000, "signup": 500, "pay": 50}}}

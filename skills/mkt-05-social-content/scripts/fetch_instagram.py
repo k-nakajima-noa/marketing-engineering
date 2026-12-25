@@ -15,7 +15,9 @@ Needs: an access token with insights permission for the account and the host all
 
 Usage:
   python3 fetch_instagram.py --data-repo PATH --product SLUG --api-version v25.0 --ig-user-id 1784... \
-      [--limit 30] [--metrics views,saved,shares,reach] [--host graph.facebook.com] --out posts.json
+      [--limit 30] [--metrics views,saved,shares,reach] [--host graph.facebook.com] [--name own_instagram]
+
+Output: data/mkt-05-social-content/<date>/<name>.json (post_rank.py reads it with --input latest:<name>).
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
         break
 import mkt_common as mc  # noqa: E402
 
+SKILL = "mkt-05-social-content"
 HOSTS = {"graph.facebook.com", "graph.instagram.com"}
 MAP = {"views": "views", "saved": "saves", "shares": "shares"}
 
@@ -107,19 +110,21 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=30)
     ap.add_argument("--metrics", default="views,saved,shares,reach")
     ap.add_argument("--host", default="graph.facebook.com")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--name", default="own_instagram", help="Name of the saved file (default: own_instagram)")
     args = ap.parse_args()
     try:
-        mc.require_product(args.data_repo, args.product)
+        pdir = mc.require_product(args.data_repo, args.product)
+        if not re.fullmatch(r"[a-z0-9_-]+", args.name):
+            raise mc.MktError("--name may contain lowercase letters, digits, _ and -")
         metrics = [m.strip() for m in args.metrics.split(",") if m.strip()]
         if not metrics or not all(re.fullmatch(r"[a-z_]+", m) for m in metrics):
             raise mc.MktError("--metrics must be comma-separated metric names")
         posts = fetch(args.api_version, args.ig_user_id, args.limit, metrics, args.host)
-        mc.write_json(args.out, posts)
+        path = mc.save_run(pdir, SKILL, args.name, posts)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"Saved {len(posts)} posts: {args.out}")
+    print(f"Saved {len(posts)} posts: {path}")
 
 
 if __name__ == "__main__":

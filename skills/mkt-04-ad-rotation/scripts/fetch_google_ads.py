@@ -1,6 +1,8 @@
 """Fetch ad-level results for two periods from the Google Ads API (free API; ads cost money, reading does not).
 
 Google Ads can report fractional conversions; they are rounded down to whole numbers for the test.
+They are not cut down to the number of clicks; fatigue.py leaves an ad with more conversions than
+clicks out of the conversion-rate test and says why.
 
 Needs: Google OAuth credentials with the adwords scope (GOOGLE_REFRESH_TOKEN + GOOGLE_CLIENT_ID +
 GOOGLE_CLIENT_SECRET, or GOOGLE_ACCESS_TOKEN), a developer token (GOOGLE_ADS_DEVELOPER_TOKEN, or a
@@ -10,7 +12,10 @@ oauth2.googleapis.com allowed.
 
 Usage:
   python3 fetch_google_ads.py --data-repo PATH --product SLUG --api-version v22 --customer-id 1234567890 \
-      --baseline 2026-10-01:2026-10-28 --recent 2026-10-29:2026-11-11 --out ads.json
+      [--baseline 2026-10-01:2026-10-28 --recent 2026-10-29:2026-11-11]
+
+Without --baseline and --recent: the last 14 full days against the 28 days before them.
+Output: data/mkt-04-ad-rotation/<date>/ads.json (fatigue.py reads the latest one by default).
 Check the current API version in the official documentation and pass it as --api-version.
 """
 
@@ -28,6 +33,7 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
         break
 import mkt_common as mc  # noqa: E402
 
+SKILL = "mkt-04-ad-rotation"
 GAQL = (
     "SELECT ad_group_ad.ad.id, ad_group_ad.ad.name, ad_group_ad.status, "
     "metrics.impressions, metrics.clicks, metrics.conversions, metrics.cost_micros "
@@ -55,7 +61,7 @@ def _report(api_version: str, customer: str, start: str, end: str, http) -> dict
     headers = _headers()
     out: dict[str, dict] = {}
     while True:
-        resp = http("POST", url, headers=headers, body=body) or {}
+        resp = http("POST", url, headers=headers, body=body, idempotent=True) or {}  # a report: safe to repeat
         for row in resp.get("results", []):
             ad = (row.get("adGroupAd") or {}).get("ad") or {}
             m = row.get("metrics") or {}
@@ -82,7 +88,7 @@ def _report(api_version: str, customer: str, start: str, end: str, http) -> dict
             break
         body = {**body, "pageToken": token}
     for v in out.values():
-        v["conversions"] = min(int(v["conversions"]), v["clicks"]) if v["clicks"] else int(v["conversions"])
+        v["conversions"] = int(v["conversions"])
     return out
 
 
@@ -117,19 +123,21 @@ def main() -> None:
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
     ap.add_argument("--api-version", required=True)
-    ap.add_argument("--customer-id", required=True)
-    ap.add_argument("--baseline", required=True)
-    ap.add_argument("--recent", required=True)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--customer-id", help="Default: ad_accounts.google_ads in config.json")
+    ap.add_argument("--baseline", help="YYYY-MM-DD:YYYY-MM-DD (default: the 28 days before --recent)")
+    ap.add_argument("--recent", help="YYYY-MM-DD:YYYY-MM-DD (default: the last 14 full days)")
     args = ap.parse_args()
     try:
-        mc.require_product(args.data_repo, args.product)
-        data = fetch(args.api_version, args.customer_id, args.baseline, args.recent)
-        mc.write_json(args.out, data)
+        pdir = mc.require_product(args.data_repo, args.product)
+        account = args.customer_id or (mc.load_config(pdir).get("ad_accounts") or {}).get("google_ads")
+        if not account:
+            raise mc.MktError("Give --customer-id or set ad_accounts.google_ads in config.json (mkt_common.py config set)")
+        data = fetch(args.api_version, account, *mc.ad_periods(args.baseline, args.recent))
+        path = mc.save_run(pdir, SKILL, "ads", data)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"Saved {len(data['ads'])} ads: {args.out}")
+    print(f"Saved {len(data['ads'])} ads with both periods: {path}")
 
 
 if __name__ == "__main__":
