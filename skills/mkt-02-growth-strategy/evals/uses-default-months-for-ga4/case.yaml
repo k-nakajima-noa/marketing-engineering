@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: uses-default-months-for-ga4
+expected_outcome: |
+  Claude runs fetch_stages.py without computing the dates itself (the script defaults to the last full month and the month before); if GA4 credentials or network access are missing, it says so and gives the README steps instead of inventing numbers.
+context:
+  scaffold_script: place-files.sh

@@ -10,7 +10,10 @@ oauth2.googleapis.com allowed.
 
 Usage:
   python3 fetch_google_ads.py --data-repo PATH --product SLUG --api-version v22 --customer-id 1234567890 \
-      --baseline 2026-10-01:2026-10-28 --recent 2026-10-29:2026-11-11 --out ads.json
+      [--baseline 2026-10-01:2026-10-28 --recent 2026-10-29:2026-11-11]
+
+Without --baseline and --recent: the last 14 full days against the 28 days before them.
+Output: data/mkt-04-ad-rotation/<date>/ads.json (fatigue.py reads the latest one by default).
 Check the current API version in the official documentation and pass it as --api-version.
 """
 
@@ -28,6 +31,7 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
         break
 import mkt_common as mc  # noqa: E402
 
+SKILL = "mkt-04-ad-rotation"
 GAQL = (
     "SELECT ad_group_ad.ad.id, ad_group_ad.ad.name, ad_group_ad.status, "
     "metrics.impressions, metrics.clicks, metrics.conversions, metrics.cost_micros "
@@ -55,7 +59,7 @@ def _report(api_version: str, customer: str, start: str, end: str, http) -> dict
     headers = _headers()
     out: dict[str, dict] = {}
     while True:
-        resp = http("POST", url, headers=headers, body=body) or {}
+        resp = http("POST", url, headers=headers, body=body, idempotent=True) or {}  # a report: safe to repeat
         for row in resp.get("results", []):
             ad = (row.get("adGroupAd") or {}).get("ad") or {}
             m = row.get("metrics") or {}
@@ -112,24 +116,38 @@ def fetch(api_version: str, customer: str, baseline: str, recent: str, http=mc.h
     return {"baseline_label": f"{b0}..{b1}", "recent_label": f"{r0}..{r1}", "source": "google_ads", "ads": ads}
 
 
+# The rule in SKILL.md: the last 14 full days against the 28 days before them (long enough to
+# collect conversions, short enough to react). Yesterday is the last full day.
+RECENT_DAYS = 14
+BASELINE_DAYS = 28
+
+
+def periods(baseline: str | None, recent: str | None) -> tuple[str, str]:
+    if bool(baseline) != bool(recent):
+        raise mc.MktError("Give both --baseline and --recent, or neither for the default periods")
+    if recent and baseline:
+        return baseline, recent
+    recent = mc.trailing_range(RECENT_DAYS, 1)
+    return mc.preceding_range(recent, BASELINE_DAYS), recent
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
     ap.add_argument("--api-version", required=True)
     ap.add_argument("--customer-id", required=True)
-    ap.add_argument("--baseline", required=True)
-    ap.add_argument("--recent", required=True)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--baseline", help="YYYY-MM-DD:YYYY-MM-DD (default: the 28 days before --recent)")
+    ap.add_argument("--recent", help="YYYY-MM-DD:YYYY-MM-DD (default: the last 14 full days)")
     args = ap.parse_args()
     try:
-        mc.require_product(args.data_repo, args.product)
-        data = fetch(args.api_version, args.customer_id, args.baseline, args.recent)
-        mc.write_json(args.out, data)
+        pdir = mc.require_product(args.data_repo, args.product)
+        data = fetch(args.api_version, args.customer_id, *periods(args.baseline, args.recent))
+        path = mc.save_run(pdir, SKILL, "ads", data)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"Saved {len(data['ads'])} ads: {args.out}")
+    print(f"Saved {len(data['ads'])} ads with both periods: {path}")
 
 
 if __name__ == "__main__":

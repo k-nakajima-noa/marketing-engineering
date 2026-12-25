@@ -2,9 +2,10 @@
 
 Two inputs, both optional but at least one needed:
 
---gsc: gsc_fetch.py output with dimensions query,page. Finds queries you already appear for
-       but rank 4-20 (page one or two, not yet top three) with at least --min-impressions.
---serp: what ranks for each keyword, collected by Claude with web search and web fetch:
+--gsc: gsc_fetch.py output with dimensions query,page ("latest" reads the latest one it saved).
+       Finds queries you already appear for but rank 4-20 (page one or two, not yet top three)
+       with at least --min-impressions.
+--serp: what ranks for each keyword ("latest" reads the latest file saved by serp_pages.py):
         [{"keyword": "...", "results": [{"url": "...", "title": "...", "headings": ["H2 ...", ...]}]}]
         Keywords whose top results share at least --overlap URLs are grouped as one search
         intent (one article should cover them). Headings are counted per group so the outline
@@ -12,7 +13,7 @@ Two inputs, both optional but at least one needed:
 
 Output: data/mkt-07-seo-articles/<date>/keyword_plan.json
 
-Usage: python3 keyword_plan.py --data-repo PATH --product SLUG [--gsc rows.json] [--serp serp.json] \
+Usage: python3 keyword_plan.py --data-repo PATH --product SLUG [--gsc latest|rows.json] [--serp latest|serp.json] \
            [--min-impressions 50] [--overlap 3]
 """
 
@@ -126,8 +127,8 @@ def run(data_repo: str, product: str, gsc: str | None, serp: str | None, min_imp
         raise mc.MktError("--overlap must be at least 1")
     pdir = mc.require_product(data_repo, product)
     result = {
-        "opportunities": gsc_opportunities(mc.read_input(gsc), min_impressions) if gsc else [],
-        "intent_groups": serp_groups(mc.read_input(serp), overlap) if serp else [],
+        "opportunities": gsc_opportunities(mc.resolve_input(gsc, pdir, SKILL, "gsc")[1], min_impressions) if gsc else [],
+        "intent_groups": serp_groups(mc.resolve_input(serp, pdir, SKILL, "serp")[1], overlap) if serp else [],
         "min_impressions": min_impressions,
         "overlap": overlap,
     }

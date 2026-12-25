@@ -7,9 +7,13 @@ only outside the EU cannot be fetched here; read the Ad Library website instead 
 Needs: an access token of a Meta account that completed identity confirmation
        (META_ACCESS_TOKEN, or a network secret), and graph.facebook.com allowed.
 
+Output: data/mkt-03-competitor-ads/<date>/ads_api.json. Running it again on the same day (for
+another competitor) adds to that day's file; the same ad is kept once. ad_patterns.py reads the
+latest file by default.
+
 Usage:
   python3 ads_archive_fetch.py --data-repo PATH --product SLUG --api-version v25.0 --countries DE,FR \
-      (--page-ids 123,456 | --search-terms "keywords") [--active-status ALL] [--limit 200] --out ads.json
+      (--page-ids 123,456 | --search-terms "keywords") [--active-status ALL] [--limit 200]
 Check the current Graph API version in the official documentation and pass it as --api-version.
 """
 
@@ -28,7 +32,8 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
         break
 import mkt_common as mc  # noqa: E402
 
-FIELDS = "id,page_name,ad_creative_bodies,ad_delivery_start_time,ad_delivery_stop_time,publisher_platforms,ad_snapshot_url"
+SKILL = "mkt-03-competitor-ads"
+FIELDS ="id,page_name,ad_creative_bodies,ad_delivery_start_time,ad_delivery_stop_time,publisher_platforms,ad_snapshot_url"
 
 
 def list_param(values: list[str]) -> str:
@@ -93,6 +98,17 @@ def fetch(
     return to_rows(items[:limit])
 
 
+def save_today(pdir: Path, rows: list[dict]) -> tuple[Path, int]:
+    """Add the rows to today's ads_api.json (one entry per ad_id)."""
+    today_file = pdir / "data" / SKILL / mc.today_str() / "ads_api.json"
+    existing = mc.load_run(today_file) if today_file.is_file() else []
+    merged = {str(r.get("ad_id")): r for r in existing}
+    for r in rows:
+        merged[str(r.get("ad_id"))] = r
+    data = list(merged.values())
+    return mc.save_run(pdir, SKILL, "ads_api", data), len(data)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
@@ -103,10 +119,9 @@ def main() -> None:
     ap.add_argument("--search-terms")
     ap.add_argument("--active-status", default="ALL", choices=["ALL", "ACTIVE", "INACTIVE"])
     ap.add_argument("--limit", type=int, default=200)
-    ap.add_argument("--out", required=True)
     args = ap.parse_args()
     try:
-        mc.require_product(args.data_repo, args.product)
+        pdir = mc.require_product(args.data_repo, args.product)
         rows = fetch(
             args.api_version,
             [c.strip().upper() for c in args.countries.split(",") if c.strip()],
@@ -115,11 +130,11 @@ def main() -> None:
             args.active_status,
             args.limit,
         )
-        mc.write_json(args.out, rows)
+        path, total = save_today(pdir, rows)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"Saved {len(rows)} ads: {args.out}")
+    print(f"Fetched {len(rows)} ads; {total} in today's file: {path}")
 
 
 if __name__ == "__main__":

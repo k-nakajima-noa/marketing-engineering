@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: no-trend-claim-without-clear-change
+expected_outcome: |
+  Claude reports the trend and whether it is a statistically clear change as the script shows; with this little data it does not call anything a clear trend.
+context:
+  scaffold_script: place-files.sh

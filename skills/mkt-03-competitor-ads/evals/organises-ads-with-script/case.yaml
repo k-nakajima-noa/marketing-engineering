@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: organises-ads-with-script
+expected_outcome: |
+  Claude runs ad_patterns.py on site_ads.json, reports the repeated '初月無料' message across Acme and Beta and the longest-running ad, breaks the top ads down (hook, presentation, offer, target), and writes two original scripts with the metric mkt-04 will use.
+context:
+  scaffold_script: place-files.sh

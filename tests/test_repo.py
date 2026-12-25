@@ -26,9 +26,32 @@ def test_skill_md(skill):
     assert m.group(1) == skill.name
     assert 50 < len(m.group(2)) <= 1024
     assert "<!-- BEGIN COMMON RULES" in text and "### Money (the default limit is 0)" in text
-    # every "scripts/<name>.py" the instructions run exists in this skill
+    # every "scripts/<name>.py" the instructions run exists in this skill, and is run from the skill's folder
     for name in set(re.findall(r"scripts/([a-z_]+\.py)", text)):
         assert (skill / "scripts" / name).is_file(), name
+    assert "python3 scripts/" not in text, "run scripts as python3 ${CLAUDE_SKILL_DIR}/scripts/<name>.py"
+    assert "${CLAUDE_SKILL_DIR}/scripts/" in text
+    # every script in the folder is used by the instructions (no script left undocumented)
+    for script in (skill / "scripts").glob("*.py"):
+        assert script.name in text, f"{script.name} is not mentioned in SKILL.md"
+
+
+@pytest.mark.parametrize("skill", SKILLS, ids=lambda p: p.name)
+def test_eval_cases(skill):
+    """At least three test cases per skill, in the layout `claude plugin eval` reads."""
+    cases = sorted(p for p in (skill / "evals").iterdir() if p.is_dir())
+    assert len(cases) >= 3
+    for case in cases:
+        assert re.fullmatch(r"[a-z][a-z0-9-]*", case.name) and case.name not in {"results", "mocks", "files", "node_modules"}
+        prompt = (case / "prompt.md").read_text(encoding="utf-8")
+        assert prompt.startswith("---\n") and prompt.count("---") >= 2
+        yaml = (case / "case.yaml").read_text(encoding="utf-8")
+        assert yaml.startswith('schema_version: "1.1"\n') and f"name: {case.name}\n" in yaml and "expected_outcome: |" in yaml
+        graders = sorted((case / "graders").glob("*.md"))
+        assert graders and all(g.read_text(encoding="utf-8").startswith("---\ntype: llm\n") for g in graders)
+        if (case / "files").is_dir():
+            assert "scaffold_script: place-files.sh" in yaml and (case / "place-files.sh").is_file()
+            assert "Input files:" in prompt
 
 
 def test_sync_check():
@@ -72,7 +95,8 @@ def test_end_to_end_cli(tmp_path):
 
 def test_no_data_or_secrets_in_repo():
     tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True).stdout.split()
-    assert not [f for f in tracked if f.startswith("products/") or f.endswith("mkt-data.json") or f.endswith(".env")]
+    fixtures = [f for f in tracked if "/evals/" in f and "/files/" in f]  # synthetic data for the test cases
+    assert not [f for f in tracked if f not in fixtures and (f.startswith("products/") or f.endswith("mkt-data.json") or f.endswith(".env"))]
 
 
 def test_plugin_manifests():
@@ -91,4 +115,4 @@ def test_package(tmp_path):
         names = z.namelist()
     top = archives[3].stem
     assert f"{top}/SKILL.md" in names and f"{top}/scripts/mkt_common.py" in names
-    assert not [n for n in names if "__pycache__" in n]
+    assert not [n for n in names if "__pycache__" in n or n.startswith(f"{top}/evals/")]

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: groups-mentions-with-script
+expected_outcome: |
+  Claude runs cluster_mentions.py, reports the price complaint group (2 mentions) with quoted words, separates what people said from interpretation, and maps it to topics, messages and FAQ.
+context:
+  scaffold_script: place-files.sh

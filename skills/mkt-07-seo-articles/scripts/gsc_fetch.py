@@ -4,7 +4,12 @@ Uses gsc_property from config.json.
 Credentials: GOOGLE_ACCESS_TOKEN, or GOOGLE_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET,
              or a network secret for www.googleapis.com.
 
-Usage: python3 gsc_fetch.py --data-repo PATH --product SLUG --period 2026-10-01:2026-11-30 [--dimensions query,page] --out rows.json
+Default period: the last 90 days that have data (ending 3 days before today, because Search Console
+data arrives with a delay).
+
+Output: data/mkt-07-seo-articles/<date>/gsc.json (keyword_plan.py reads it with --gsc latest).
+
+Usage: python3 gsc_fetch.py --data-repo PATH --product SLUG [--period 2026-10-01:2026-11-30] [--dimensions query,page]
 """
 
 from __future__ import annotations
@@ -20,6 +25,8 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
         break
 import mkt_common as mc  # noqa: E402
 
+SKILL = "mkt-07-seo-articles"
+PERIOD_DAYS = 90  # long enough to collect impressions for long-tail queries
 ALLOWED = {"query", "page", "country", "device", "date", "searchAppearance"}
 
 
@@ -40,17 +47,17 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--period", required=True)
+    ap.add_argument("--period", help="YYYY-MM-DD:YYYY-MM-DD (default: the last 90 days with data)")
     ap.add_argument("--dimensions", default="query,page")
-    ap.add_argument("--out", required=True)
     args = ap.parse_args()
     try:
-        data = fetch(args.data_repo, args.product, args.period, [d.strip() for d in args.dimensions.split(",") if d.strip()])
-        mc.write_json(args.out, data)
+        period = args.period or mc.trailing_range(PERIOD_DAYS, mc.GSC_DELAY_DAYS)
+        data = fetch(args.data_repo, args.product, period, [d.strip() for d in args.dimensions.split(",") if d.strip()])
+        path = mc.save_run(mc.product_dir(args.data_repo, args.product), SKILL, "gsc", data)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"Saved {len(data['rows'])} rows: {args.out}")
+    print(f"Saved {len(data['rows'])} rows for {data['period']}: {path}")
 
 
 if __name__ == "__main__":

@@ -39,7 +39,7 @@ def _path(pdir: Path) -> Path:
 
 def load(pdir: Path) -> list[dict]:
     p = _path(pdir)
-    return mc.read_json(p) if p.is_file() else []
+    return mc.read_state(p) if p.is_file() else []
 
 
 def save(pdir: Path, targets: list[dict]) -> None:

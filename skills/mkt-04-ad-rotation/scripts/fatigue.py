@@ -7,7 +7,8 @@ Rule:
   below 5 in either period) are not judged.
 - With --min-impressions, ads with fewer recent impressions are not judged either.
 
-Input (--input): output of fetch_meta_ads.py / fetch_google_ads.py, or the same shape:
+Input (--input, default: the latest ads.json saved by fetch_meta_ads.py, fetch_google_ads.py or
+import_ads_csv.py), or a file in the same shape:
   {"baseline_label": "...", "recent_label": "...",
    "ads": [{"ad_id": "1", "name": "A", "status": "ACTIVE",
             "baseline": {"impressions": 10000, "clicks": 300, "conversions": 30, "spend": 120.0},
@@ -15,7 +16,7 @@ Input (--input): output of fetch_meta_ads.py / fetch_google_ads.py, or the same 
 
 Output: data/mkt-04-ad-rotation/<date>/fatigue.json
 
-Usage: python3 fatigue.py --data-repo PATH --product SLUG --input ads.json [--alpha 0.05] [--min-impressions N]
+Usage: python3 fatigue.py --data-repo PATH --product SLUG [--input ads.json] [--alpha 0.05] [--min-impressions N]
 """
 
 from __future__ import annotations
@@ -90,9 +91,9 @@ def evaluate(data: object, alpha: float = 0.05, min_impressions: int = 0) -> dic
     }
 
 
-def run(data_repo: str, product: str, input_path: str, alpha: float, min_impressions: int) -> dict:
+def run(data_repo: str, product: str, input_path: str | None, alpha: float, min_impressions: int) -> dict:
     pdir = mc.require_product(data_repo, product)
-    result = evaluate(mc.read_input(input_path), alpha, min_impressions)
+    result = evaluate(mc.resolve_input(input_path, pdir, SKILL, "ads")[1], alpha, min_impressions)
     mc.save_run(pdir, SKILL, "fatigue", result)
     return result
 
@@ -118,7 +119,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", required=True)
+    ap.add_argument("--input", help="Ads file (default: the latest saved ads.json)")
     ap.add_argument("--alpha", type=float, default=0.05)
     ap.add_argument("--min-impressions", type=int, default=0)
     args = ap.parse_args()

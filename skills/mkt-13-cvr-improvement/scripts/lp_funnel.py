@@ -11,7 +11,7 @@ listed separately (too little data to judge).
 Output: data/mkt-13-cvr-improvement/<date>/lp_funnel.json
 
 Usage:
-  python3 lp_funnel.py --data-repo PATH --product SLUG --period 2026-11-01:2026-11-30 [--min-visits 100]
+  python3 lp_funnel.py --data-repo PATH --product SLUG [--period 2026-11-01:2026-11-30] [--min-visits 100]   (default: last full month)
   python3 lp_funnel.py --data-repo PATH --product SLUG --input pages.json
 """
 
@@ -66,8 +66,10 @@ def run(data_repo: str, product: str, period: str | None, input_path: str | None
     stages = cfg.get("funnel_stages") or []
     if len(stages) < 2:
         raise mc.MktError("config.json funnel_stages needs at least two stages")
-    if bool(period) == bool(input_path):
-        raise mc.MktError("Give exactly one of --period or --input")
+    if period and input_path:
+        raise mc.MktError("Give --period or --input, not both")
+    if not input_path:
+        period = period or mc.month_range(1)
     if min_visits < 0:
         raise mc.MktError("--min-visits must not be negative")
     if input_path:

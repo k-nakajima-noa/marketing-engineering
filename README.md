@@ -4,7 +4,7 @@
 
 Sixteen skills that turn day-to-day marketing work into repeatable systems that Claude runs with you: competitor monitoring, growth analysis, ads, social, SEO, citations in AI search, conversion, outreach and lifecycle messaging.
 
-- **Deterministic work runs in scripts.** Fetching, counting, comparing with last time and statistical tests are done by bundled Python scripts (standard library only), so results are reproducible.
+- **Deterministic work runs in scripts.** Fetching (public web pages too), computing periods, importing CSV exports, counting, comparing with last time, statistical tests, recording and saving are done by bundled Python scripts (standard library only), so results are reproducible.
 - **Judgement stays with Claude.** Interpreting changes, choosing messages, writing copy and code.
 - **Decisions stay with you.** Publishing, posting, sending, changing ads and changing your product always need your approval in chat. Scheduled runs stop at drafts.
 - **Money is never spent by default.** Paid APIs and services have a limit of 0. Claude warns, estimates from the official price, asks how much you allow, and the scripts refuse to go beyond it.
@@ -15,19 +15,19 @@ Sixteen skills that turn day-to-day marketing work into repeatable systems that 
 | Skill | What it does | Free route | Paid route (only when you ask) |
 |---|---|---|---|
 | `mkt-00-context` | Sets up the data repository, records a product's basic information, manages the spending cap | - | - |
-| `mkt-01-competitor-watch` | Tracks competitors' pages, pricing, releases, hiring, social and ads; proposes positioning changes | Web pages, diff with last run | X API |
+| `mkt-01-competitor-watch` | Tracks competitors' pages, pricing, releases, hiring, social and ads; proposes positioning changes | Web pages fetched (robots.txt respected), diff with last run | X API |
 | `mkt-02-growth-strategy` | Finds the stuck step from discovery to payment and proposes actions with success metrics | GA4, your database, statistical test | Data aggregation services |
 | `mkt-03-competitor-ads` | Finds long-running and repeated competitor ads; writes your scripts and briefs | Ad library website and API | Ad research services |
-| `mkt-04-ad-rotation` | Detects creatives whose conversion rate dropped; swaps them after approval without budget changes | Meta and Google Ads reporting APIs | Data connectors |
-| `mkt-05-social-content` | Finds what works in your genre, writes post scripts, learns from your results | YouTube API, Instagram insights, public pages | X API |
+| `mkt-04-ad-rotation` | Detects creatives whose conversion rate dropped; swaps them after approval without budget changes | Meta and Google Ads reporting APIs, CSV exports from any ads manager | Data connectors |
+| `mkt-05-social-content` | Finds what works in your genre, writes post scripts, learns from your results | YouTube API, Instagram insights, CSV analytics exports, public pages | X API |
 | `mkt-06-social-listening` | Groups what prospects complain about and ask; turns it into topics, messages and FAQ | Web search | X API |
-| `mkt-07-seo-articles` | Keyword research, intent grouping, writing, drafts in the CMS | Search Console, web search, WordPress | SEO tools |
-| `mkt-08-programmatic-seo` | Generates pages from data, publishes small batches, expands proven themes | Templates, Search Console | SEO tools |
-| `mkt-09-rank-recovery` | Detects ranking drops, rewrites, tracks recovery | Search Console | SEO tools |
-| `mkt-10-ugc-variants` | Plans one-change variants of a winning video and compares them (rights checked first) | Planning, free editing, statistics | AI video and voice services |
+| `mkt-07-seo-articles` | Keyword research, intent grouping, writing, drafts in the CMS | Search Console, headings of ranking pages, your sitemap, WordPress | SEO tools |
+| `mkt-08-programmatic-seo` | Generates pages from data, publishes small batches, expands proven themes | Templates, live-page check, Search Console | SEO tools |
+| `mkt-09-rank-recovery` | Detects ranking drops, rewrites, tracks recovery | Search Console (with year-ago and site-wide comparison), page status check | SEO tools |
+| `mkt-10-ugc-variants` | Plans one-change variants of a winning video and compares them (rights checked first) | Planning, editing with ffmpeg, statistics | AI video and voice services |
 | `mkt-11-earned-media` | Finds comparison articles and press requests; prepares materials; one approved request at a time | Web search, tracker | Press databases |
 | `mkt-12-ai-search-citations` | Measures how often AI answers mention and cite you and competitors; proposes content | Claude's own search answers | OpenAI and Perplexity APIs |
-| `mkt-13-cvr-improvement` | Finds landing-page drop-off, fixes it as code, checks the effect | GA4, statistics | Testing and recording tools |
+| `mkt-13-cvr-improvement` | Finds landing-page drop-off, fixes it as code, checks the effect | GA4 (before/after numbers fetched too), statistics | Testing and recording tools |
 | `mkt-14-outreach` | High-intent prospects, one individual approved message each, results by signal | Web search, tracker with anti-spam checks | Contact databases |
 | `mkt-15-lifecycle` | Behaviour-based guidance built into the product, improved from support messages | Rules check, sizing, grouping | Messaging services |
 
@@ -77,6 +77,7 @@ Scripts call these hosts. Allow them only when you use the skill (see the common
 | `api.x.com` | X API, paid route only (01, 05, 06) |
 | `api.openai.com`, `api.perplexity.ai` | Paid route of 12 |
 | Your WordPress domain | Drafts from 07 |
+| The public web pages being studied (competitor pages, ranking pages, your site and sitemap) | 01, 07, 08, 09. robots.txt is respected and one page is read at a time, at least a second apart per site. Where the shell cannot reach a site, Claude reads the page with its web fetch tool and passes it with `--supplement` |
 
 ## Credentials
 
@@ -161,11 +162,12 @@ You are responsible for following the terms of service of every platform you use
 ```
 python3 tools/sync.py          # copy lib/common_rules.md and lib/mkt_common.py into every skill
 python3 -m pytest              # tests (no network)
-python3 tools/package.py       # build dist/<skill>.zip
+python3 tools/package.py       # build dist/<skill>.zip (each skill's evals/ is left out)
 claude plugin validate .       # check the plugin and marketplace manifests
 ```
 
-- `lib/mkt_common.py` and `lib/common_rules.md` are the single sources. Never edit the copies inside `skills/`.
+- Edit `lib/mkt_common.py` and `lib/common_rules.md`. `tools/sync.py` overwrites the copies inside `skills/`, so never edit those.
+- Each skill's `evals/` holds test cases for the skill's behaviour (at least three per skill) in the official layout that `claude plugin eval` reads. Running them runs real, billed model calls (for example, from a skill folder: `claude plugin eval . --scaffold --allow-tools Write,Edit,Bash`).
 - See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

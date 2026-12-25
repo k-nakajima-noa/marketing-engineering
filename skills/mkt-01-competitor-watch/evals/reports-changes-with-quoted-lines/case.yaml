@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: reports-changes-with-quoted-lines
+expected_outcome: |
+  Claude adds this week's text as the fetched page and runs snapshot_diff.py, then reports the change quoting the added and removed lines (Team price 3,000 → 3,500), marking any interpretation as a guess.
+context:
+  scaffold_script: place-files.sh

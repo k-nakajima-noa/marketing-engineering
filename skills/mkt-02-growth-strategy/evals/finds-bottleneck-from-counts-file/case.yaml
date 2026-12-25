@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: finds-bottleneck-from-counts-file
+expected_outcome: |
+  Claude runs funnel.py with --input counts.json, names visit→signup as the stuck step (significant drop), uses the expected loss from the script for impact figures, and proposes 3-5 actions with owner skill, success metric and check date.
+context:
+  scaffold_script: place-files.sh

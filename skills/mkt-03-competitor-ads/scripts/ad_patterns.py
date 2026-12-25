@@ -1,10 +1,13 @@
 """Rank competitor ads by how long they have run and group repeated messages.
 
-Input (--input): the collected ads
+Input (--input, one or more; default: the latest ads_api.json saved by ads_archive_fetch.py):
+files of collected ads, or "latest" for that saved file. Every file is combined into one list:
   [{"advertiser": "Acme", "ad_id": "123", "text": "ad copy", "start_date": "2026-09-01",
     "end_date": null, "platforms": ["facebook", "instagram"], "url": "ad library URL",
     "source": "ad_library_site | ads_archive_api | connector"}]
   end_date null means still running; days are counted up to --as-of (default: today).
+  The same ad found twice (same advertiser and ad_id, or same advertiser, copy and start date)
+  is counted once.
 
 Output: data/mkt-03-competitor-ads/<date>/patterns.json
 - ads_by_duration: longest running first
@@ -13,7 +16,7 @@ Output: data/mkt-03-competitor-ads/<date>/patterns.json
 Assumption: advertisers keep running ads that perform, so long-running ads are more
 likely to perform. Running time is not performance itself.
 
-Usage: python3 ad_patterns.py --data-repo PATH --product SLUG --input ads.json [--as-of YYYY-MM-DD] [--threshold 0.45]
+Usage: python3 ad_patterns.py --data-repo PATH --product SLUG [--input latest site_ads.json ...] [--as-of YYYY-MM-DD] [--threshold 0.45]
 """
 
 from __future__ import annotations
@@ -68,9 +71,29 @@ def analyze(ads: object, as_of: str, threshold: float = 0.45) -> dict:
     return {"as_of": today.isoformat(), "ads_by_duration": by_duration, "message_groups": groups}
 
 
-def run(data_repo: str, product: str, input_path: str, as_of: str | None, threshold: float) -> dict:
+def combine(lists: list[object]) -> list[dict]:
+    """One list of ads from several sources; an ad seen in more than one source is kept once."""
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for i, items in enumerate(lists):
+        if not isinstance(items, list):
+            raise mc.MktError(f"Input {i + 1} is not a list of ads")
+        for ad in items:
+            if not isinstance(ad, dict):
+                raise mc.MktError(f"Input {i + 1} has an item that is not an ad object")
+            adv = str(ad.get("advertiser") or "")
+            key = (adv, "id", str(ad["ad_id"])) if ad.get("ad_id") else (adv, "text", mc.normalize_text(ad.get("text") or ""), ad.get("start_date"))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(ad)
+    return out
+
+
+def run(data_repo: str, product: str, inputs: list[str] | None, as_of: str | None, threshold: float) -> dict:
     pdir = mc.require_product(data_repo, product)
-    result = analyze(mc.read_input(input_path), as_of or mc.today_str(), threshold)
+    sources = [mc.resolve_input(v, pdir, SKILL, "ads_api")[1] for v in (inputs or ["latest"])]
+    result = analyze(combine(sources), as_of or mc.today_str(), threshold)
     mc.save_run(pdir, SKILL, "patterns", result)
     return result
 
@@ -93,7 +116,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", required=True)
+    ap.add_argument("--input", nargs="+", help="Ad files and/or \"latest\" (default: latest)")
     ap.add_argument("--as-of")
     ap.add_argument("--threshold", type=float, default=0.45, help="Character 3-gram similarity to treat copy as the same message (0-1)")
     args = ap.parse_args()

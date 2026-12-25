@@ -6,10 +6,13 @@ skill stays self-contained. Do not edit the copies.
 
 What it provides:
 - The data repository (a separate, private repository) and per-product folders
+- Saved runs, history records, config.json checks and saving to git
+- Default periods computed in the data repository's time zone
 - A spending cap that is 0 by default; paid calls need an explicit user grant
 - A one-sided two-proportion test
 - Text normalisation, similarity and clustering (works for Japanese too)
-- HTTP helpers and Google Search Console / GA4 / X API calls
+- HTTP helpers (with retries), public web page fetching that respects robots.txt,
+  and Google Search Console / GA4 / X API calls
 
 Only the Python standard library is used.
 """
@@ -20,18 +23,21 @@ import contextlib
 import datetime as dt
 import difflib
 import hashlib
+import html.parser
 import json
 import math
 import os
 import re
+import subprocess
 import tempfile
 import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
+import urllib.robotparser
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -123,6 +129,49 @@ def read_input(path: Path | str) -> Any:
         raise MktError(f"Input file is not valid JSON: {p} ({e})") from e
 
 
+def read_csv_rows(path: Path | str) -> list[dict[str, str]]:
+    """Rows of a CSV export as dictionaries keyed by the header. Reads UTF-8 (with or without BOM)
+    and, failing that, Shift_JIS (cp932), the encoding of many Japanese exports."""
+    import csv
+    import io
+
+    p = Path(path)
+    if not p.is_file():
+        raise MktError(f"CSV file not found: {p}")
+    raw = p.read_bytes()
+    for enc in ("utf-8-sig", "cp932"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise MktError(f"{p} is neither UTF-8 nor Shift_JIS; export it again as UTF-8 CSV")
+    rows = list(csv.DictReader(io.StringIO(text)))
+    if not rows:
+        raise MktError(f"{p} has no data rows")
+    return [{(k or "").strip(): (v or "").strip() for k, v in r.items()} for r in rows]
+
+
+def parse_number(text: Any, label: str) -> float:
+    """A number as exports write it: "1,234", "¥1,234", "$12.50", "12.3%" (-> 12.3), "" (-> 0)."""
+    if isinstance(text, (int, float)) and not isinstance(text, bool):
+        return float(text)
+    s = re.sub(r"[,\s¥$€£%]", "", str(text or ""))
+    if s in ("", "-", "--"):
+        return 0.0
+    try:
+        return float(s)
+    except ValueError as e:
+        raise MktError(f"{label} is not a number: {text}") from e
+
+
+def csv_column(row: dict[str, str], column: str, label: str) -> str:
+    if column not in row:
+        raise MktError(f"Column '{column}' ({label}) is not in the CSV. Columns: {', '.join(row)}")
+    return row[column]
+
+
 def parse_date(value: Any, label: str) -> dt.date:
     try:
         return dt.date.fromisoformat(str(value)[:10])
@@ -139,6 +188,66 @@ def parse_range(text: str) -> tuple[str, str]:
     if a > b:
         raise MktError(f"The period starts after it ends: {text}")
     return a, b
+
+
+def range_days(text: str) -> int:
+    """Number of days in "YYYY-MM-DD:YYYY-MM-DD" (or "YYYY-MM-DD..YYYY-MM-DD"), both ends included."""
+    a, b = parse_range(text.replace("..", ":"))
+    return (dt.date.fromisoformat(b) - dt.date.fromisoformat(a)).days + 1
+
+
+# ---------------------------------------------------------------------------
+# Default periods (dates in the data repository's time zone)
+# ---------------------------------------------------------------------------
+#
+# The skills compare periods with fixed rules (for example "the last 28 days that
+# Search Console has data for, against the 28 days before"). These helpers compute
+# them so that the rule is applied the same way every time.
+
+
+def _today(today: str | None) -> dt.date:
+    return parse_date(today or today_str(), "today")
+
+
+def trailing_range(days: int, end_days_ago: int, *, today: str | None = None) -> str:
+    """The `days` days that end `end_days_ago` days before today, as "YYYY-MM-DD:YYYY-MM-DD"."""
+    if days < 1 or end_days_ago < 0:
+        raise MktError("A period needs at least one day and cannot end in the future")
+    end = _today(today) - dt.timedelta(days=end_days_ago)
+    start = end - dt.timedelta(days=days - 1)
+    return f"{start.isoformat()}:{end.isoformat()}"
+
+
+def preceding_range(period: str, days: int | None = None) -> str:
+    """The period of the same length (or `days` days) that ends the day before `period` starts."""
+    a, _ = parse_range(period)
+    n = days if days is not None else range_days(period)
+    end = dt.date.fromisoformat(a) - dt.timedelta(days=1)
+    start = end - dt.timedelta(days=n - 1)
+    return f"{start.isoformat()}:{end.isoformat()}"
+
+
+def shift_range(period: str, days: int) -> str:
+    """The same period moved `days` days back (364 keeps the weekdays for a year-ago comparison)."""
+    a, b = parse_range(period)
+    move = dt.timedelta(days=days)
+    return f"{(dt.date.fromisoformat(a) - move).isoformat()}:{(dt.date.fromisoformat(b) - move).isoformat()}"
+
+
+def month_range(months_ago: int, *, today: str | None = None) -> str:
+    """A full calendar month: 1 = last month, 2 = the month before."""
+    if months_ago < 1:
+        raise MktError("Only full months that have ended can be used")
+    first = _today(today).replace(day=1)
+    for _ in range(months_ago):
+        first = (first - dt.timedelta(days=1)).replace(day=1)
+    nxt = (first + dt.timedelta(days=32)).replace(day=1)
+    return f"{first.isoformat()}:{(nxt - dt.timedelta(days=1)).isoformat()}"
+
+
+# Search Console data arrives with a delay of a few days, GA4 within about a day.
+GSC_DELAY_DAYS = 3
+GA4_DELAY_DAYS = 1
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +384,194 @@ def read_history(pdir: Path, skill: str) -> list[dict]:
             except json.JSONDecodeError as e:
                 raise MktError(f"{path} line {n} is not valid JSON; fix or restore it from git") from e
     return out
+
+
+def latest_run(pdir: Path, skill: str, name: str) -> tuple[Path, Any]:
+    """The most recent saved run (today included) and its data. Stops with a clear message if there is none."""
+    runs = list_runs(pdir, skill, name)
+    if not runs:
+        raise MktError(f"No saved '{name}' run for {skill} yet. Run the step that creates it first, or pass a file")
+    return runs[-1], load_run(runs[-1])
+
+
+def unwrap_run(data: Any) -> Any:
+    """Accept a file saved by save_run as well as plain input: return the data inside the wrapper."""
+    if isinstance(data, dict) and {"schema_version", "skill", "name", "data"} <= set(data):
+        return data["data"]
+    return data
+
+
+def resolve_input(value: str | Path | None, pdir: Path, skill: str, default_name: str) -> tuple[str, Any]:
+    """An input given as a path, as "latest" (the latest saved run named default_name) or as
+    "latest:<name>" (the latest saved run with that name). None means "latest".
+    Returns (where it came from, data)."""
+    value = str(value) if value else "latest"
+    if value == "latest" or value.startswith("latest:"):
+        name = value.split(":", 1)[1] if ":" in value else default_name
+        if not re.fullmatch(r"[a-z0-9_-]+", name):
+            raise MktError(f"Not a saved run name: {name}")
+        path, data = latest_run(pdir, skill, name)
+        return str(path), data
+    return value, unwrap_run(read_input(value))
+
+
+HISTORY_STATUSES = ("pending_approval", "approved", "rejected", "applied", "sent", "recorded")
+SKILL_RE = re.compile(r"^mkt-\d{2}-[a-z0-9-]+$")
+
+
+def record_history(pdir: Path, skill: str, entry_type: str, status: str, fields: dict) -> dict:
+    """Validate and append one history entry (analysis, proposal, decision, result...)."""
+    if not SKILL_RE.match(skill or ""):
+        raise MktError(f"Not a skill name: {skill}")
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", entry_type or ""):
+        raise MktError("--type must be lowercase letters, digits and _ (for example analysis, proposal, decision, result)")
+    if status not in HISTORY_STATUSES:
+        raise MktError(f"--status must be one of {', '.join(HISTORY_STATUSES)}")
+    reserved = {"at", "type", "status"} & set(fields)
+    if reserved:
+        raise MktError(f"These keys are set by the command itself: {', '.join(sorted(reserved))}")
+    entry = {"type": entry_type, "status": status, **fields}
+    append_history(pdir, skill, entry)
+    return entry
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
+    except FileNotFoundError as e:
+        raise MktError("git is not installed in this environment") from e
+    except subprocess.TimeoutExpired as e:
+        raise MktError(f"git {args[0]} did not finish within 120 seconds") from e
+
+
+def save_data_repo(data_repo: Path | str, message: str, push: bool = True) -> str:
+    """Commit every change in the data repository and push it. Returns what happened."""
+    root = Path(data_repo)
+    require_data_repo(root)
+    if not message.strip():
+        raise MktError("--message is required (what this run saved)")
+    inside = _git(root, "rev-parse", "--show-toplevel")
+    if inside.returncode != 0:
+        raise MktError(f"{root} is not a git repository")
+    if Path(inside.stdout.strip()).resolve() != root.resolve():
+        raise MktError(f"--data-repo must be the top folder of the repository ({inside.stdout.strip()})")
+    add = _git(root, "add", "-A")
+    if add.returncode != 0:
+        raise MktError(f"git add failed: {add.stderr.strip()}")
+    if _git(root, "diff", "--cached", "--quiet").returncode == 0:
+        result = "Nothing to commit"
+    else:
+        commit = _git(root, "commit", "-q", "-m", message)
+        if commit.returncode != 0:
+            raise MktError(f"git commit failed: {commit.stderr.strip() or commit.stdout.strip()}")
+        result = "Committed"
+    if push:
+        if not _git(root, "remote").stdout.strip():
+            raise MktError(f"{result}, but the repository has no remote to push to")
+        pushed = _git(root, "push", "-q")
+        if pushed.returncode != 0:
+            raise MktError(f"{result}, but git push failed: {pushed.stderr.strip()}")
+        result += " and pushed"
+    return result
+
+
+# ---------------------------------------------------------------------------
+# config.json (the settings every skill reads)
+# ---------------------------------------------------------------------------
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "schema_version": SCHEMA_VERSION,
+    "display_name": "",
+    "language": "",
+    "site_url": "",
+    "gsc_property": "",
+    "ga4_property_id": "",
+    "competitors": [],
+    "social_accounts": {"x": "", "instagram": "", "tiktok": "", "youtube": ""},
+    "listening_queries": [],
+    "ai_search_questions": [],
+    "brand_terms": [],
+    "funnel_stages": [],
+    "funnel_ga4_events": {},
+    "cms": "",
+    "cms_site_url": "",
+    "crm": "",
+    "payments": "",
+    "outreach_sender": {"name": "", "organization": "", "contact": "", "optout_text": ""},
+    "outreach_daily_limit": None,
+    "lifecycle_rules_file": "",
+}
+
+
+def is_url(v: Any) -> bool:
+    if not isinstance(v, str):
+        return False
+    p = urllib.parse.urlsplit(v)
+    return p.scheme in ("http", "https") and bool(p.hostname)
+
+
+def _str_list(v: Any) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
+
+
+def _check_competitors(v: Any) -> str:
+    if not isinstance(v, list):
+        return "a list of competitors"
+    for i, c in enumerate(v):
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not c["name"].strip():
+            return f"competitor {i} needs a name"
+        urls = c.get("urls", {})
+        if not isinstance(urls, dict) or not all(isinstance(k, str) and is_url(u) for k, u in urls.items()):
+            return f"competitor {c['name']}: urls must map page names to http(s) URLs"
+        if not isinstance(c.get("social", {}), dict) or not _str_list(c.get("aliases", [])):
+            return f"competitor {c['name']}: social must be an object and aliases a list of names"
+    return ""
+
+
+def _check_config_value(key: str, v: Any) -> str:
+    """'' when the value is acceptable, otherwise what is expected."""
+    if v in ("", [], {}, None) and key != "schema_version":
+        return ""  # clearing a key is allowed
+    text_keys = ("display_name", "language", "cms", "crm", "payments", "lifecycle_rules_file")
+    if key in text_keys:
+        return "" if isinstance(v, str) else "text"
+    if key in ("site_url", "cms_site_url"):
+        return "" if is_url(v) else "an http(s) URL"
+    if key == "gsc_property":
+        return "" if isinstance(v, str) and (v.startswith("sc-domain:") or is_url(v)) else "sc-domain:example.com or a URL prefix"
+    if key == "ga4_property_id":
+        return "" if isinstance(v, str) and v.isdigit() else "the numeric GA4 property ID, as text"
+    if key == "competitors":
+        return _check_competitors(v)
+    if key == "social_accounts":
+        return "" if isinstance(v, dict) and all(isinstance(x, str) for x in v.values()) else "an object of account names"
+    if key in ("listening_queries", "ai_search_questions", "brand_terms"):
+        return "" if _str_list(v) else "a list of non-empty texts"
+    if key == "funnel_stages":
+        return "" if _str_list(v) and len(v) >= 2 and len(set(v)) == len(v) else "at least two distinct stage names"
+    if key == "funnel_ga4_events":
+        ok = isinstance(v, dict) and all(isinstance(k, str) and isinstance(e, str) and e for k, e in v.items())
+        return "" if ok else "an object of stage name -> GA4 event name"
+    if key == "outreach_sender":
+        fields = ("name", "organization", "contact", "optout_text")
+        ok = isinstance(v, dict) and set(v) <= set(fields) and all(isinstance(v.get(f, ""), str) for f in fields)
+        return "" if ok else "an object with name, organization, contact and optout_text"
+    if key == "outreach_daily_limit":
+        return "" if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else "a whole number of at least 1"
+    return "a known key"
+
+
+def set_config(pdir: Path, key: str, value: Any) -> dict:
+    """Set one key of config.json after checking its shape. Unknown keys are refused (typos)."""
+    if key not in DEFAULT_CONFIG or key == "schema_version":
+        raise MktError(f"Unknown config key: {key}. Known keys: {', '.join(k for k in DEFAULT_CONFIG if k != 'schema_version')}")
+    problem = _check_config_value(key, value)
+    if problem:
+        raise MktError(f"{key} must be {problem}")
+    cfg = load_config(pdir)
+    cfg[key] = value
+    write_json(pdir / "config.json", cfg)
+    return cfg
 
 
 # ---------------------------------------------------------------------------
@@ -581,6 +878,26 @@ def env_token(name: str) -> str | None:
     return v or None
 
 
+# Retries: HTTP 429 (rate limited, the request was not processed) is always retried;
+# 500/502/503/504 and connection failures only for requests that are safe to repeat
+# (GET, or a read-only POST such as a Search Console or GA4 report). Three retries with
+# waits of 2, 4 and 8 seconds cover the short outages the APIs document, and a
+# Retry-After header is honoured up to 60 seconds, so one call never waits more than
+# about a minute and a half in total.
+HTTP_RETRIES = 3
+HTTP_BACKOFF_SECONDS = 2.0
+HTTP_MAX_RETRY_AFTER = 60.0
+_RETRY_STATUSES = {500, 502, 503, 504}
+_sleep = time.sleep  # replaced in tests
+
+
+def _retry_wait(attempt: int, retry_after: str | None) -> float:
+    if retry_after:
+        with contextlib.suppress(ValueError):
+            return min(max(float(retry_after), 0.0), HTTP_MAX_RETRY_AFTER)
+    return HTTP_BACKOFF_SECONDS * (2**attempt)
+
+
 def http_json(
     method: str,
     url: str,
@@ -589,7 +906,13 @@ def http_json(
     params: dict | None = None,
     body: Any = None,
     timeout: float = 60,
+    idempotent: bool | None = None,
 ) -> Any:
+    """Send a JSON request and return the parsed JSON response (None for an empty body).
+
+    idempotent: whether the request may be repeated after a server error. Defaults to
+    True for GET and False otherwise; pass True for read-only POST requests.
+    """
     if params:
         url = f"{url}{'&' if '?' in url else '?'}{urllib.parse.urlencode(params, doseq=True)}"
     data = None
@@ -599,21 +922,37 @@ def http_json(
         hdrs["Content-Type"] = "application/json"
     if headers:
         hdrs.update(headers)
-    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     host = urllib.parse.urlsplit(url).netloc
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as e:
-        detail = " ".join(e.read()[:500].decode("utf-8", "replace").split())
-        raise MktError(f"{host} returned an error (HTTP {e.code}): {detail}") from e
-    except urllib.error.URLError as e:
-        reason = str(e.reason)
-        if "403" in reason or "407" in reason or "Tunnel" in reason:
-            raise MktError(f"Connections to {host} are not allowed in this environment. Allow the domain (see README)") from e
-        raise MktError(f"Could not connect to {host}: {reason}") from e
-    except OSError as e:  # timeouts and connection resets while reading
-        raise MktError(f"The connection to {host} failed: {e}") from e
+    safe = method.upper() == "GET" if idempotent is None else idempotent
+    attempt = 0
+    while True:
+        req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+            break
+        except urllib.error.HTTPError as e:
+            if attempt < HTTP_RETRIES and (e.code == 429 or (safe and e.code in _RETRY_STATUSES)):
+                _sleep(_retry_wait(attempt, e.headers.get("Retry-After") if e.headers else None))
+                attempt += 1
+                continue
+            detail = " ".join(e.read()[:500].decode("utf-8", "replace").split())
+            raise MktError(f"{host} returned an error (HTTP {e.code}): {detail}") from e
+        except urllib.error.URLError as e:
+            reason = str(e.reason)
+            if "403" in reason or "407" in reason or "Tunnel" in reason:
+                raise MktError(f"Connections to {host} are not allowed in this environment. Allow the domain (see README)") from e
+            if safe and attempt < HTTP_RETRIES:
+                _sleep(_retry_wait(attempt, None))
+                attempt += 1
+                continue
+            raise MktError(f"Could not connect to {host}: {reason}") from e
+        except OSError as e:  # timeouts and connection resets while reading
+            if safe and attempt < HTTP_RETRIES:
+                _sleep(_retry_wait(attempt, None))
+                attempt += 1
+                continue
+            raise MktError(f"The connection to {host} failed: {e}") from e
     if not raw:
         return None
     try:
@@ -739,7 +1078,7 @@ def gsc_query(
         }
         if filters:
             body["dimensionFilterGroups"] = [{"filters": filters}]
-        resp = http("POST", url, headers=_google_headers(), body=body) or {}
+        resp = http("POST", url, headers=_google_headers(), body=body, idempotent=True) or {}
         batch = resp.get("rows", [])
         for r in batch:
             row: dict[str, Any] = dict(zip(dimensions, r.get("keys", [])))
@@ -756,7 +1095,7 @@ def ga4_run_report(property_id: str, body: dict, *, http=http_json) -> list[dict
     if not re.fullmatch(r"\d+", str(property_id)):
         raise MktError("A GA4 property ID is numeric")
     url = f"https://analyticsdata.googleapis.com/v1beta/properties/{property_id}:runReport"
-    resp = http("POST", url, headers=_google_headers(), body=body) or {}
+    resp = http("POST", url, headers=_google_headers(), body=body, idempotent=True) or {}
     dims = [h["name"] for h in resp.get("dimensionHeaders", [])]
     mets = [h["name"] for h in resp.get("metricHeaders", [])]
     out = []
@@ -866,6 +1205,174 @@ def x_recent_search(
         got = min(len(fetched), billable)
         refund(pdir, "X API recent search", reserved * (billable - got) / billable, note=f"reserved {billable}, received {got}")
     return fetched[:max_posts]
+
+
+# ---------------------------------------------------------------------------
+# Public web pages (competitor pages, search results, your own site)
+# ---------------------------------------------------------------------------
+#
+# Only public pages are read, one at a time, with at least PAGE_DELAY_SECONDS between
+# requests to the same host, and never when the site's robots.txt disallows it. In
+# environments where the shell cannot reach the site (an allowlist), the fetch fails
+# with a clear reason and the skill falls back to Claude's web fetch tool.
+
+PAGE_USER_AGENT = "marketing-engineering-skills/1 (+https://github.com/k-nakajima-noa/marketing-engineering)"
+PAGE_DELAY_SECONDS = 1.0  # a person-paced interval between two requests to the same host
+PAGE_MAX_BYTES = 5_000_000  # larger responses are not pages worth comparing
+PAGE_TIMEOUT_SECONDS = 30
+_last_request_at: dict[str, float] = {}
+_robots_cache: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+
+
+def _wait_for_host(host: str) -> None:
+    last = _last_request_at.get(host)
+    if last is not None:
+        wait = PAGE_DELAY_SECONDS - (time.monotonic() - last)
+        if wait > 0:
+            _sleep(wait)
+    _last_request_at[host] = time.monotonic()
+
+
+def _open(url: str, opener=None):
+    req = urllib.request.Request(url, headers={"User-Agent": PAGE_USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.5"})
+    return (opener or urllib.request.urlopen)(req, timeout=PAGE_TIMEOUT_SECONDS)
+
+
+def robots_allowed(url: str, opener=None) -> bool:
+    """Whether robots.txt lets this user agent read the URL. A missing robots.txt (404) allows everything."""
+    parts = urllib.parse.urlsplit(url)
+    base = f"{parts.scheme}://{parts.netloc}"
+    if base not in _robots_cache:
+        rp = urllib.robotparser.RobotFileParser()
+        try:
+            _wait_for_host(parts.netloc)
+            with _open(base + "/robots.txt", opener) as resp:
+                rp.parse(resp.read(PAGE_MAX_BYTES).decode("utf-8", "replace").splitlines())
+            _robots_cache[base] = rp
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                rp.disallow_all = True  # the convention robotparser itself follows
+                _robots_cache[base] = rp
+            elif 400 <= e.code < 500:
+                _robots_cache[base] = None  # no robots.txt: everything is allowed
+            else:
+                raise MktError(f"Could not read {base}/robots.txt (HTTP {e.code}); not fetching the page") from e
+        except (urllib.error.URLError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            raise MktError(f"Could not reach {parts.netloc} from this environment ({reason})") from e
+    rp_or_none = _robots_cache[base]
+    return True if rp_or_none is None else rp_or_none.can_fetch(PAGE_USER_AGENT, url)
+
+
+def fetch_page(url: str, opener=None) -> dict:
+    """Fetch one public page. Returns {"url", "final_url", "status", "html"}; raises MktError with the reason."""
+    if not is_url(url):
+        raise MktError(f"Not an http(s) URL: {url}")
+    if not robots_allowed(url, opener):
+        raise MktError(f"robots.txt of {urllib.parse.urlsplit(url).netloc} does not allow fetching this page")
+    _wait_for_host(urllib.parse.urlsplit(url).netloc)
+    try:
+        with _open(url, opener) as resp:
+            raw = resp.read(PAGE_MAX_BYTES + 1)
+            status = getattr(resp, "status", 200)
+            final_url = resp.geturl() if hasattr(resp, "geturl") else url
+            ctype = resp.headers.get("Content-Type", "") if getattr(resp, "headers", None) else ""
+    except urllib.error.HTTPError as e:
+        raise MktError(f"HTTP {e.code}") from e
+    except (urllib.error.URLError, OSError) as e:
+        raise MktError(f"could not connect ({getattr(e, 'reason', e)})") from e
+    if len(raw) > PAGE_MAX_BYTES:
+        raise MktError(f"larger than {PAGE_MAX_BYTES} bytes")
+    if ctype and "html" not in ctype and "xml" not in ctype and "text" not in ctype:
+        raise MktError(f"not a web page ({ctype})")
+    m = re.search(r"charset=([\w-]+)", ctype or "") or re.search(rb'<meta[^>]+charset=["\']?([\w-]+)', raw[:4096], re.I)
+    charset = m.group(1) if m else "utf-8"
+    if isinstance(charset, bytes):
+        charset = charset.decode("ascii", "replace")
+    try:
+        text = raw.decode(charset, "replace")
+    except LookupError:
+        text = raw.decode("utf-8", "replace")
+    return {"url": url, "final_url": final_url, "status": status, "html": text}
+
+
+class _PageParser(html.parser.HTMLParser):
+    SKIP = frozenset({"script", "style", "noscript", "template", "svg", "head"})
+    BLOCK = frozenset({"p", "div", "li", "tr", "br", "section", "article", "header", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
+                       "table", "ul", "ol", "dd", "dt", "blockquote", "pre", "main", "nav", "aside", "form", "figcaption"})
+    HEADINGS = frozenset({"h1", "h2", "h3"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.title: list[str] = []
+        self.headings: list[str] = []
+        self._skip = 0
+        self._in_title = False
+        self._heading: str | None = None
+        self._heading_text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag == "title":
+            self._in_title = True
+        if tag in self.SKIP:
+            self._skip += 1
+        if tag in self.BLOCK:
+            self.parts.append("\n")
+        if tag in self.HEADINGS and not self._skip:
+            self._heading, self._heading_text = tag, []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self._in_title = False
+        if tag in self.SKIP and self._skip:
+            self._skip -= 1
+        if tag in self.BLOCK:
+            self.parts.append("\n")
+        if tag == self._heading:
+            text = " ".join("".join(self._heading_text).split())
+            if text:
+                self.headings.append(f"{tag.upper()} {text}")
+            self._heading = None
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title.append(data)
+        if self._skip:
+            return
+        self.parts.append(data)
+        if self._heading:
+            self._heading_text.append(data)
+
+
+def parse_page(html_text: str) -> dict:
+    """The visible text (one line per block), the title and the h1-h3 headings of an HTML page."""
+    p = _PageParser()
+    p.feed(html_text or "")
+    p.close()
+    lines = [" ".join(line.split()) for line in "".join(p.parts).splitlines()]
+    return {"title": " ".join("".join(p.title).split()), "headings": p.headings, "text": "\n".join(line for line in lines if line)}
+
+
+def url_status(url: str, opener=None) -> dict:
+    """Status of a URL as a visitor would see it: {"status", "final_url", "redirected"} or {"error"}."""
+    try:
+        page = fetch_page(url, opener)
+    except MktError as e:
+        m = re.match(r"HTTP (\d+)", str(e))
+        return {"status": int(m.group(1))} if m else {"error": str(e)}
+    final = page["final_url"]
+    return {"status": page["status"], "final_url": final, "redirected": final.rstrip("/") != url.rstrip("/")}
+
+
+def normalize_url(url: str) -> str:
+    """Compare URLs the way a site serves them: lowercase scheme and host, no fragment, no trailing slash
+    (except the root). The query is kept because it can select different content."""
+    p = urllib.parse.urlsplit((url or "").strip())
+    path = p.path or "/"
+    if len(path) > 1:
+        path = path.rstrip("/") or "/"
+    return urllib.parse.urlunsplit((p.scheme.lower(), (p.netloc or "").lower(), path, p.query, ""))
 
 
 # ---------------------------------------------------------------------------
@@ -1215,6 +1722,100 @@ def _cli_credentials(argv: Sequence[str]) -> None:
         sys.exit(1)
 
 
+def _parse_fields(pairs: Sequence[str]) -> dict:
+    """key=value pairs; a value that is valid JSON (number, list, object, true/false/null) is stored as JSON."""
+    out: dict[str, Any] = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        if not sep or not re.fullmatch(r"[a-z][a-z0-9_]*", key):
+            raise MktError(f"--field must look like key=value with a lowercase key: {pair}")
+        try:
+            out[key] = json.loads(raw)
+        except json.JSONDecodeError:
+            out[key] = raw
+    return out
+
+
+def _cli_record(argv: Sequence[str]) -> None:
+    """Append an analysis, proposal, decision or result to history/<skill>.jsonl."""
+    import argparse
+
+    ap = argparse.ArgumentParser(
+        prog="mkt_common.py record",
+        description="Append one entry to history/<skill>.jsonl (analysis, proposal, decision, result...)",
+    )
+    ap.add_argument("--data-repo", required=True)
+    ap.add_argument("--product", required=True)
+    ap.add_argument("--skill", required=True, help="The skill folder name, e.g. mkt-01-competitor-watch")
+    ap.add_argument("--type", required=True, help="Kind of entry, e.g. analysis, proposal, decision, result")
+    ap.add_argument("--status", required=True, choices=HISTORY_STATUSES)
+    ap.add_argument("--entry-file", help="JSON object with the entry's content (for long or nested content)")
+    ap.add_argument("--field", action="append", default=[], help="key=value (repeatable); JSON values are kept as JSON")
+    args = ap.parse_args(argv)
+    pdir = require_product(args.data_repo, args.product)
+    fields: dict[str, Any] = {}
+    if args.entry_file:
+        content = read_input(args.entry_file)
+        if not isinstance(content, dict):
+            raise MktError("--entry-file must contain a JSON object")
+        fields.update(content)
+    fields.update(_parse_fields(args.field))
+    if not fields:
+        raise MktError("Give the content with --entry-file or --field")
+    entry = record_history(pdir, args.skill, args.type, args.status, fields)
+    print(f"Recorded in history/{args.skill}.jsonl: {entry['type']} ({entry['status']})")
+
+
+def _cli_save(argv: Sequence[str]) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="mkt_common.py save", description="Commit every change in the data repository and push it")
+    ap.add_argument("--data-repo", required=True)
+    ap.add_argument("--message", required=True, help="What this run saved, e.g. 'mkt-01 weekly check for demo'")
+    ap.add_argument("--no-push", action="store_true", help="Commit only")
+    args = ap.parse_args(argv)
+    print(save_data_repo(args.data_repo, args.message, push=not args.no_push))
+
+
+def _cli_config(argv: Sequence[str]) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="mkt_common.py config", description="Show or set config.json keys (values are checked)")
+    ap.add_argument("action", choices=["show", "set", "unset"])
+    ap.add_argument("--data-repo", required=True)
+    ap.add_argument("--product", required=True)
+    ap.add_argument("--key", help="Key to set or unset")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--value", help="A text value")
+    group.add_argument("--json", dest="json_value", help="A JSON value (list, object, number)")
+    group.add_argument("--json-file", help="A file holding the JSON value")
+    args = ap.parse_args(argv)
+    pdir = require_product(args.data_repo, args.product)
+    if args.action == "show":
+        print(json.dumps(load_config(pdir), ensure_ascii=False, indent=2))
+        return
+    if not args.key:
+        raise MktError(f"{args.action} needs --key")
+    if args.action == "unset":
+        empty = DEFAULT_CONFIG.get(args.key)
+        set_config(pdir, args.key, json.loads(json.dumps(empty)))
+        print(f"{args.key} cleared")
+        return
+    if args.value is not None:
+        value: Any = args.value
+    elif args.json_value is not None:
+        try:
+            value = json.loads(args.json_value)
+        except json.JSONDecodeError as e:
+            raise MktError(f"--json is not valid JSON ({e})") from e
+    elif args.json_file:
+        value = read_input(args.json_file)
+    else:
+        raise MktError("set needs --value, --json or --json-file")
+    set_config(pdir, args.key, value)
+    print(f"{args.key} set")
+
+
 def _main(argv: Sequence[str] | None = None) -> None:
     import sys
 
@@ -1222,12 +1823,15 @@ def _main(argv: Sequence[str] | None = None) -> None:
     commands = {
         "init-data-repo": _cli_init_data_repo,
         "check": _cli_check,
+        "config": _cli_config,
+        "record": _cli_record,
+        "save": _cli_save,
         "budget": _cli_budget,
         "x-search": _cli_x_search,
         "credentials": _cli_credentials,
     }
     if not argv or argv[0] not in commands:
-        print("Usage: python3 mkt_common.py {init-data-repo|check|budget|x-search|credentials} --help", file=sys.stderr)
+        print(f"Usage: python3 mkt_common.py {{{'|'.join(commands)}}} --help", file=sys.stderr)
         sys.exit(2)
     try:
         commands[argv[0]](argv[1:])

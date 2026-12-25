@@ -1,0 +1,112 @@
+"""Turn ad reports exported from an ads manager (any platform) into the fatigue.py input.
+
+Export one CSV per period with one row per ad (or several rows per ad, for example per day;
+they are added up). Name the columns that hold each value; the names differ by platform and
+language, so they are given as options. Numbers may contain thousands separators and currency
+signs. Fractional conversions are rounded down to whole numbers for the test.
+
+Only ads present in both periods are kept (a new ad has no baseline to compare with).
+
+Output: data/mkt-04-ad-rotation/<date>/ads.json (fatigue.py reads the latest one by default).
+
+Usage:
+  python3 import_ads_csv.py --data-repo PATH --product SLUG \
+      --baseline-csv base.csv --recent-csv recent.csv \
+      --id-col "Ad ID" --impressions-col "Impressions" --clicks-col "Clicks" --conversions-col "Conversions" \
+      [--name-col "Ad name"] [--spend-col "Cost"] [--baseline-label 2026-10-01..2026-10-28] [--recent-label ...] [--source tiktok]
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+for _p in (_HERE, _HERE.parents[2] / "lib"):
+    if (_p / "mkt_common.py").is_file():
+        sys.path.insert(0, str(_p))
+        break
+import mkt_common as mc  # noqa: E402
+
+SKILL = "mkt-04-ad-rotation"
+
+
+def read_period(path: str, cols: dict[str, str | None]) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for n, row in enumerate(mc.read_csv_rows(path), 2):  # line 1 is the header
+        aid = mc.csv_column(row, cols["id"] or "", "ad ID")
+        if not aid:
+            continue  # total and blank lines that some exports add
+        agg = out.setdefault(aid, {"name": "", "impressions": 0.0, "clicks": 0.0, "conversions": 0.0, "spend": 0.0})
+        if cols["name"]:
+            agg["name"] = agg["name"] or mc.csv_column(row, cols["name"], "ad name")
+        for key in ("impressions", "clicks", "conversions"):
+            agg[key] += mc.parse_number(mc.csv_column(row, cols[key] or "", key), f"{path} line {n} {key}")
+        if cols["spend"]:
+            agg["spend"] += mc.parse_number(mc.csv_column(row, cols["spend"], "spend"), f"{path} line {n} spend")
+    for aid, a in out.items():
+        imp, clk, conv = int(a["impressions"]), int(a["clicks"]), int(a["conversions"])
+        if clk > imp or conv > clk:
+            raise mc.MktError(f"Ad {aid} in {path}: expected impressions >= clicks >= conversions ({imp}, {clk}, {conv})")
+        a.update(impressions=imp, clicks=clk, conversions=conv, spend=round(a["spend"], 2) if cols["spend"] else None)
+    if not out:
+        raise mc.MktError(f"{path} has no rows with an ad ID")
+    return out
+
+
+def build(baseline_csv: str, recent_csv: str, cols: dict[str, str | None], baseline_label: str, recent_label: str, source: str) -> dict:
+    base = read_period(baseline_csv, cols)
+    rec = read_period(recent_csv, cols)
+    ads = [
+        {
+            "ad_id": aid,
+            "name": r["name"] or base[aid]["name"],
+            "status": "",
+            "baseline": {k: base[aid][k] for k in ("impressions", "clicks", "conversions", "spend")},
+            "recent": {k: r[k] for k in ("impressions", "clicks", "conversions", "spend")},
+        }
+        for aid, r in rec.items()
+        if aid in base
+    ]
+    if not ads:
+        raise mc.MktError("No ad appears in both CSV files; check that --id-col holds the same IDs in both")
+    return {"baseline_label": baseline_label, "recent_label": recent_label, "source": source, "ads": ads}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data-repo", required=True)
+    ap.add_argument("--product", required=True)
+    ap.add_argument("--baseline-csv", required=True)
+    ap.add_argument("--recent-csv", required=True)
+    ap.add_argument("--id-col", required=True)
+    ap.add_argument("--impressions-col", required=True)
+    ap.add_argument("--clicks-col", required=True)
+    ap.add_argument("--conversions-col", required=True)
+    ap.add_argument("--name-col")
+    ap.add_argument("--spend-col")
+    ap.add_argument("--baseline-label", default="baseline")
+    ap.add_argument("--recent-label", default="recent")
+    ap.add_argument("--source", default="csv", help="Where the reports came from, e.g. tiktok_ads")
+    args = ap.parse_args()
+    cols = {
+        "id": args.id_col,
+        "name": args.name_col,
+        "impressions": args.impressions_col,
+        "clicks": args.clicks_col,
+        "conversions": args.conversions_col,
+        "spend": args.spend_col,
+    }
+    try:
+        pdir = mc.require_product(args.data_repo, args.product)
+        data = build(args.baseline_csv, args.recent_csv, cols, args.baseline_label, args.recent_label, args.source)
+        path = mc.save_run(pdir, SKILL, "ads", data)
+    except mc.MktError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(2)
+    print(f"Saved {len(data['ads'])} ads with both periods: {path}")
+
+
+if __name__ == "__main__":
+    main()

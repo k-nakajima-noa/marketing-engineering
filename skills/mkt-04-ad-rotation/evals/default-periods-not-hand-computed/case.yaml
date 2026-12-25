@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: default-periods-not-hand-computed
+expected_outcome: |
+  Claude runs fetch_meta_ads.py without hand-computed --baseline/--recent (the script's default is the last 14 full days against the 28 days before) and explains the choice; with missing credentials it reports that and the README steps.
+context:
+  scaffold_script: place-files.sh

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Steps that Claude used to do by hand now run in scripts.
+
+- Every `SKILL.md` runs its scripts as `python3 ${CLAUDE_SKILL_DIR}/scripts/<name>.py`, so they work whatever the current folder is.
+- New shared commands: `mkt_common.py record` (history entries), `save` (commit and push the data repository), `config show|set|unset` (checked values).
+- Fetch scripts save into the data repository and the next step reads the latest result by default; default periods follow each skill's rule in the data repository's time zone.
+- API calls retry briefly on HTTP 429 and, when safe to repeat, on temporary server errors.
+- New scripts: `fetch_pages.py` (01), `import_ads_csv.py` (04), `import_posts_csv.py` (05), `serp_pages.py` and `sitemap_pages.py` (07), `render_variants.py` (10); `ad_patterns.py`, `post_rank.py` and `cluster_mentions.py` combine several inputs; `theme_performance.py --base-url`; `rank_drop.py` adds year-ago, site-wide and page-status facts; `compare_change.py` fetches before/after numbers from GA4.
+- Fixes: listening trends compare each group's share of all mentions (not raw counts); theme performance compares normalised URLs.
+- Three test cases per skill under `evals/` (official layout); they are left out of the skill archives.
+
 ## 0.1.0 - unreleased
 
 First version.

@@ -1,7 +1,8 @@
 """Build one ZIP archive per skill into dist/ (for uploading to the Claude app: Customize > Skills).
 
 Each archive holds one top-level folder named after the skill, containing
-SKILL.md and its scripts/. Run tools/sync.py --check first.
+SKILL.md and its scripts/. The skill's evals/ (test cases for developing the skill)
+are left out, as the official skill packaging does. Run tools/sync.py --check first.
 
 Usage: python3 tools/package.py
 """
@@ -14,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {"__pycache__", ".pytest_cache"}
+SKIP_TOP = {"evals"}  # only for developing the skill
 
 
 def package() -> list[Path]:
@@ -26,8 +28,9 @@ def package() -> list[Path]:
         archive = dist / f"{d.name}.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
             for f in sorted(d.rglob("*")):
-                if f.is_file() and not (set(f.relative_to(d).parts) & SKIP_DIRS):
-                    z.write(f, Path(d.name) / f.relative_to(d))
+                rel = f.relative_to(d)
+                if f.is_file() and not (set(rel.parts) & SKIP_DIRS) and rel.parts[0] not in SKIP_TOP:
+                    z.write(f, Path(d.name) / rel)
         built.append(archive)
     return built
 

@@ -1,12 +1,16 @@
 """Rank posts by engagement and aggregate by the tags you assigned (format, hook, topic...).
 
-Input (--input):
+Input (--input, one or more): files of posts, or "latest:<name>" for a file saved by
+fetch_youtube.py, fetch_instagram.py or import_posts_csv.py. All are combined; a post that
+appears twice (same platform and post_id) is counted once.
   [{"platform": "instagram", "account": "@someone", "post_id": "1", "url": "...", "text": "...",
     "posted_at": "2026-11-02", "followers": 12000,
     "metrics": {"views": 50000, "likes": 2100, "comments": 80, "shares": 300, "saves": 900},
     "tags": ["format:carousel", "hook:question", "topic:pricing"]}]
-  Missing metrics count as 0. Tags are assigned by Claude before running (the judgement part);
-  this script only counts.
+  Missing metrics count as 0.
+
+Tags (--tags): the tags Claude assigned (the judgement part), as {"<post_id>": ["format:...", ...]}.
+They are added to the tags already on each post; this script only counts.
 
 Engagement rate = (likes + comments + shares + saves) / views, or / followers when views are
 unknown. Saves and shares are also reported per view, because they signal intent better than likes.
@@ -16,12 +20,14 @@ Output: data/mkt-05-social-content/<date>/<name>.json (name: --name, default "ra
 --min-views skips posts with fewer views (posts without view counts use followers instead).
 Posts with neither views nor followers are skipped.
 
-Usage: python3 post_rank.py --data-repo PATH --product SLUG --input posts.json [--name ranking] [--min-views 0]
+Usage: python3 post_rank.py --data-repo PATH --product SLUG --input latest:genre_youtube posts.json [--tags tags.json] \
+           [--name ranking] [--min-views 0]
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -103,9 +109,42 @@ def score(posts: object, min_views: int = 0) -> dict:
     }
 
 
-def run(data_repo: str, product: str, input_path: str, name: str, min_views: int) -> dict:
+def combine(sources: list[object], tags: object | None) -> list[dict]:
+    """One list of posts with Claude's tags added. Each post is kept once (platform + post_id)."""
+    if tags is not None and not (isinstance(tags, dict) and all(isinstance(v, list) and all(isinstance(t, str) for t in v) for v in tags.values())):
+        raise mc.MktError('--tags must be an object like {"<post_id>": ["format:carousel", "hook:question"]}')
+    posts: list[dict] = []
+    seen: set[tuple] = set()
+    for i, items in enumerate(sources):
+        if not isinstance(items, list):
+            raise mc.MktError(f"Input {i + 1} is not a list of posts")
+        for p in items:
+            if not isinstance(p, dict) or not p.get("post_id"):
+                raise mc.MktError(f"Input {i + 1} has a post without post_id")
+            key = (p.get("platform", ""), str(p["post_id"]))
+            if key in seen:
+                continue
+            seen.add(key)
+            extra = (tags or {}).get(str(p["post_id"]), [])
+            posts.append({**p, "tags": list(dict.fromkeys([*(p.get("tags") or []), *extra]))})
+    if tags:
+        unknown = set(tags) - {k[1] for k in seen}
+        if unknown:
+            raise mc.MktError(f"--tags has post IDs that are not in the input: {', '.join(sorted(unknown)[:10])}")
+    return posts
+
+
+def run(data_repo: str, product: str, inputs: list[str], name: str, min_views: int, tags_path: str | None = None) -> dict:
     pdir = mc.require_product(data_repo, product)
-    result = score(mc.read_input(input_path), min_views)
+    if not inputs:
+        raise mc.MktError("Give at least one --input")
+    if not re.fullmatch(r"[a-z0-9_-]+", name):
+        raise mc.MktError("--name may contain lowercase letters, digits, _ and -")
+    if "latest" in inputs:
+        raise mc.MktError("Name the saved file to read: --input latest:<name> (e.g. latest:genre_youtube)")
+    sources = [mc.resolve_input(v, pdir, SKILL, "")[1] for v in inputs]
+    tags = mc.read_input(tags_path) if tags_path else None
+    result = score(combine(sources, tags), min_views)
     mc.save_run(pdir, SKILL, name, result)
     return result
 
@@ -129,12 +168,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", required=True)
+    ap.add_argument("--input", nargs="+", required=True, help="Post files and/or latest:<name>")
+    ap.add_argument("--tags", help="Tags assigned by Claude: {\"<post_id>\": [tags]}")
     ap.add_argument("--name", default="ranking")
     ap.add_argument("--min-views", type=int, default=0)
     args = ap.parse_args()
     try:
-        print(summarize(run(args.data_repo, args.product, args.input, args.name, args.min_views)))
+        print(summarize(run(args.data_repo, args.product, args.input, args.name, args.min_views, args.tags)))
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)

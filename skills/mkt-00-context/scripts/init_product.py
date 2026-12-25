@@ -10,6 +10,7 @@ Usage: python3 init_product.py --data-repo <path> --product <slug> [--name "Disp
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -31,30 +32,6 @@ CONTEXT_SECTIONS = [
     ("Publishing and sending rules", "Who approves before publishing or sending, forbidden expressions, legal notes."),
     ("Development documents", "Where docs/PROJECT.md or similar live, and the product repository."),
 ]
-
-DEFAULT_CONFIG = {
-    "schema_version": mc.SCHEMA_VERSION,
-    "display_name": "",
-    "language": "",
-    "site_url": "",
-    "gsc_property": "",
-    "ga4_property_id": "",
-    "competitors": [],
-    "social_accounts": {"x": "", "instagram": "", "tiktok": "", "youtube": ""},
-    "listening_queries": [],
-    "ai_search_questions": [],
-    "brand_terms": [],
-    "funnel_stages": [],
-    "funnel_ga4_events": {},
-    "cms": "",
-    "cms_site_url": "",
-    "crm": "",
-    "payments": "",
-    "outreach_sender": {"name": "", "organization": "", "contact": "", "optout_text": ""},
-    "outreach_daily_limit": None,
-    "lifecycle_rules_file": "",
-}
-
 
 def context_template(display_name: str) -> str:
     lines = [
@@ -79,7 +56,7 @@ def init_product(data_repo: Path | str, product: str, display_name: str | None =
         created.append("context.md")
     cfg = pdir / "config.json"
     if not cfg.exists():
-        mc.write_json(cfg, dict(DEFAULT_CONFIG, display_name=display_name or product))
+        mc.write_json(cfg, dict(json.loads(json.dumps(mc.DEFAULT_CONFIG)), display_name=display_name or product))
         created.append("config.json")
     budget = pdir / "budget.json"
     if not budget.exists():

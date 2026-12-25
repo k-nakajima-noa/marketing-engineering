@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: records-rewrite-for-tracking
+expected_outcome: |
+  Claude runs `recovery.py record` with the page, both queries, today's date and a note, and explains when `recovery.py check` will be able to judge it.
+context:
+  scaffold_script: place-files.sh

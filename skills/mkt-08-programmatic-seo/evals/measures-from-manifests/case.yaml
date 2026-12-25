@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: measures-from-manifests
+expected_outcome: |
+  Claude runs theme_performance.py --base-url https://demo.example/tools instead of writing the page list by hand; it reports pages that are not live and explains if Search Console cannot be reached.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: detects-drop-from-files
+expected_outcome: |
+  Claude runs rank_drop.py with --previous-file and --current-file and reports https://demo.example/a losing 9 clicks/day with the position change.
+context:
+  scaffold_script: place-files.sh

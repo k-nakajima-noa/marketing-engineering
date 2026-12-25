@@ -1,0 +1,1 @@
+{"design": "ab", "metric": "signup rate", "control": {"label": "A", "visitors": 4000, "conversions": 120}, "treatment": {"label": "B", "visitors": 4000, "conversions": 170}}

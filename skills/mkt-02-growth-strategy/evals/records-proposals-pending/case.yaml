@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: records-proposals-pending
+expected_outcome: |
+  Claude records the proposals with `mkt_common.py record --type proposal --status pending_approval` and saves with `mkt_common.py save`.
+context:
+  scaffold_script: place-files.sh

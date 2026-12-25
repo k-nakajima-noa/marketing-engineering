@@ -45,13 +45,13 @@ def set_config(product, **kw):
 def test_cluster_mentions_trend(product, data_repo, tmp_path, monkeypatch):
     first = [{"text": "料金が高すぎる", "source": "x", "author": "@someone"}, {"text": "料金が高すぎる"}, {"text": "設定が難しい"}]
     monkeypatch.setattr(mc, "today_str", lambda: "2026-01-01")
-    r1 = listen.run(data_repo, "demo", write(tmp_path / "a.json", first), 0.35)
+    r1 = listen.run(data_repo, "demo", [write(tmp_path / "a.json", first)], 0.35)
     assert r1["duplicates_removed"] == 1 and all(g["trend"] == "first_run" for g in r1["groups"])
     saved = mc.load_run(mc.list_runs(product, "mkt-06-social-listening", "clusters")[0])
     assert "author" not in str(saved)
     second = [{"text": "料金が高すぎる"}, {"text": "料金が高すぎて無理"}, {"text": "解約方法が分からない"}]
     monkeypatch.setattr(mc, "today_str", lambda: "2026-01-08")
-    r2 = listen.run(data_repo, "demo", write(tmp_path / "b.json", second), 0.35)
+    r2 = listen.run(data_repo, "demo", [write(tmp_path / "b.json", second)], 0.35)
     trends = {g["representative"]: g["trend"] for g in r2["groups"]}
     assert trends["料金が高すぎる"] == "growing" and trends["解約方法が分からない"] == "new"
 
@@ -159,7 +159,9 @@ def test_theme_performance(product, data_repo, tmp_path):
     r = theme.run(data_repo, "demo", write(tmp_path / "p.json", pages), write(tmp_path / "g.json", gsc), None)
     ind = next(t for t in r["themes"] if t["theme"] == "industry")
     assert ind["pages"] == 2 and ind["share_with_impressions"] == 0.5 and ind["impressions_per_page"] == 50
-    with pytest.raises(mc.MktError, match="exactly one"):
+    with pytest.raises(mc.MktError, match="exactly one of --pages or --base-url"):
+        theme.run(data_repo, "demo", None, write(tmp_path / "g2.json", gsc), None)
+    with pytest.raises(mc.MktError, match="gsc_property"):  # no --gsc: the default is to fetch
         theme.run(data_repo, "demo", write(tmp_path / "p2.json", pages), None, None)
 
 
@@ -312,7 +314,7 @@ def test_lp_funnel(product, data_repo, tmp_path):
     r = lpf.run(data_repo, "demo", None, write(tmp_path / "p.json", pages), 100)
     assert [p["page"] for p in r["pages"]] == ["/a", "/b"] and r["pages"][0]["worst_step"] == "visit->signup"
     assert r["too_little_data"] == [{"page": "/c", "visits": 20}]
-    with pytest.raises(mc.MktError, match="exactly one"):
+    with pytest.raises(mc.MktError, match="not both"):
         lpf.run(data_repo, "demo", "2026-01-01:2026-01-31", "x", 100)
 
 

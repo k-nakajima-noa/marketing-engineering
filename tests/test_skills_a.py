@@ -151,7 +151,7 @@ def test_ad_patterns(product, data_repo, tmp_path):
         {"advertiser": "B", "text": "初月無料で今すぐ始めよう！", "start_date": "2026-03-01", "end_date": "2026-03-10"},
         {"advertiser": "C", "text": "全く別の訴求です", "start_date": None},
     ]
-    r = adpat.run(data_repo, "demo", write(tmp_path / "ads.json", ads), "2026-03-31", 0.45)
+    r = adpat.run(data_repo, "demo", [write(tmp_path / "ads.json", ads)], "2026-03-31", 0.45)
     assert r["ads_by_duration"][0]["advertiser"] == "A" and r["ads_by_duration"][0]["running_days"] == 90
     assert r["ads_by_duration"][-1]["running_days"] is None
     top = r["message_groups"][0]
@@ -331,7 +331,7 @@ def test_post_rank(product, data_repo, tmp_path):
         {"post_id": "3", "followers": 500, "metrics": {"likes": 25}, "tags": ["format:carousel"]},
         {"post_id": "4", "metrics": {"views": 5}},
     ]
-    r = rank.run(data_repo, "demo", write(tmp_path / "p.json", posts), "genre", 10)
+    r = rank.run(data_repo, "demo", [write(tmp_path / "p.json", posts)], "genre", 10)
     assert [p["post_id"] for p in r["posts"]] == ["1", "3", "2"]
     assert r["posts"][1]["rate_basis"] == "followers"
     assert r["skipped_low_views"] == 1

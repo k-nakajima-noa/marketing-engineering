@@ -1,19 +1,24 @@
 """Group what prospects say (complaints, questions, comparisons) and count each group.
 
-Input (--input):
-  [{"source": "x", "url": "https://...", "text": "...", "date": "2026-11-20", "kind": "complaint"}]
-  kind is optional (complaint / question / comparison / other), assigned by Claude.
-  Do not include author names or handles; they are dropped if present.
+Input (--input, one or more; all are combined):
+  - mentions collected from public pages:
+    [{"source": "x", "url": "https://...", "text": "...", "date": "2026-11-20", "kind": "complaint"}]
+    kind is optional (complaint / question / comparison / other), assigned by Claude.
+  - "latest:<name>" or the file saved by `mkt_common.py x-search` (paid route): its posts are
+    converted to the same shape (source "x", URL https://x.com/i/status/<id>, date).
+  Author names, handles and IDs are never kept.
 
 Steps:
 - Drop exact duplicates (after normalising width, case, whitespace and URLs)
 - Group similar texts (character 3-gram Jaccard similarity >= --threshold)
 - Compare with the previous run: each group is matched to the most similar previous group
-  (same threshold) to show whether it is new or growing
+  (same threshold). Growing / shrinking compares the group's share of all mentions, not its
+  count, so collecting more mentions this time does not make every group "grow". Whether the
+  change in share is statistically clear is shown separately (two-proportion test, alpha 0.05).
 
 Output: data/mkt-06-social-listening/<date>/clusters.json
 
-Usage: python3 cluster_mentions.py --data-repo PATH --product SLUG --input mentions.json [--threshold 0.35]
+Usage: python3 cluster_mentions.py --data-repo PATH --product SLUG --input mentions.json [latest:x_mentions] [--threshold 0.35]
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
 import mkt_common as mc  # noqa: E402
 
 SKILL = "mkt-06-social-listening"
+ALPHA = 0.05
 KEEP = ("source", "url", "text", "date", "kind")
 
 
@@ -78,14 +84,39 @@ def build(items: list[dict], threshold: float, previous: dict | None) -> dict:
         elif best is None or best_sim < threshold:
             g["trend"] = "new"
         else:
+            prev_total = int(previous.get("total") or 0)
+            share, prev_share = g["size"] / len(items), (best["size"] / prev_total if prev_total else 0.0)
             g["previous_size"] = best["size"]
-            g["trend"] = "growing" if g["size"] > best["size"] else ("shrinking" if g["size"] < best["size"] else "flat")
+            g["share"], g["previous_share"] = round(share, 4), round(prev_share, 4)
+            g["trend"] = "growing" if share > prev_share else ("shrinking" if share < prev_share else "flat")
+            direction = "greater" if g["trend"] == "growing" else "less"
+            test = mc.proportion_test(g["size"], len(items), best["size"], prev_total, direction) if prev_total else {"valid": False}
+            g["clear_change"] = bool(g["trend"] != "flat" and test["valid"] and test["p_value"] < ALPHA)
     return {"threshold": threshold, "total": len(items), "groups": groups}
 
 
-def run(data_repo: str, product: str, input_path: str, threshold: float) -> dict:
+def from_x_search(data: object) -> object:
+    """Posts saved by `mkt_common.py x-search` -> mentions (no author information is kept)."""
+    if isinstance(data, dict) and data.get("source") == "x_api" and isinstance(data.get("posts"), list):
+        return [
+            {"source": "x", "url": f"https://x.com/i/status/{p['id']}", "text": p.get("text", ""), "date": (p.get("created_at") or "")[:10], "kind": ""}
+            for p in data["posts"]
+            if isinstance(p, dict) and p.get("id")
+        ]
+    return data
+
+
+def run(data_repo: str, product: str, inputs: list[str], threshold: float) -> dict:
     pdir = mc.require_product(data_repo, product)
-    items, dupes = clean(mc.read_input(input_path))
+    if not inputs:
+        raise mc.MktError("Give at least one --input")
+    combined: list = []
+    for v in inputs:
+        part = from_x_search(mc.resolve_input(v, pdir, SKILL, "x_mentions")[1])
+        if not isinstance(part, list):
+            raise mc.MktError(f"{v} is not a list of mentions")
+        combined += part
+    items, dupes = clean(combined)
     result = build(items, threshold, mc.previous_run(pdir, SKILL, "clusters"))
     result["duplicates_removed"] = dupes
     mc.save_run(pdir, SKILL, "clusters", result)
@@ -95,7 +126,10 @@ def run(data_repo: str, product: str, input_path: str, threshold: float) -> dict
 def summarize(result: dict) -> str:
     lines = [f"{result['total']} mentions ({result['duplicates_removed']} duplicates removed), {len(result['groups'])} groups"]
     for g in result["groups"][:15]:
-        prev = f" (was {g['previous_size']})" if "previous_size" in g else ""
+        prev = ""
+        if "previous_size" in g:
+            clear = "clear change" if g["clear_change"] else "not a clear change"
+            prev = f", share {g['previous_share']:.0%} -> {g['share']:.0%}, {clear}"
         lines.append(f"- {g['size']} [{g['trend']}{prev}] {g['representative'][:70]}")
     return "\n".join(lines)
 
@@ -104,7 +138,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", required=True)
+    ap.add_argument("--input", nargs="+", required=True, help="Mention files and/or latest:<name> of a saved X search")
     ap.add_argument("--threshold", type=float, default=0.35)
     args = ap.parse_args()
     try:

@@ -1,9 +1,19 @@
 """Search Console results per theme of published programmatic pages.
 
---pages: [{"url": "https://example.com/crm-for-dentists", "theme": "industry", "published": "2026-10-01"}]
---gsc:   Search Console rows with the "page" dimension ({"period", "dimensions", "rows"}, the
-         format of mkt-07's gsc_fetch.py), or
---fetch-period YYYY-MM-DD:YYYY-MM-DD to fetch them directly with gsc_property from config.json.
+Pages (one of):
+--base-url URL: the pages generate_pages.py made (every saved manifest), published at
+         <URL>/<slug>. Each URL is checked once: pages that return 404 or 410 are not live and
+         are left out (listed in the output); pages that cannot be checked from here are kept
+         and marked "unchecked".
+--pages FILE: [{"url": "https://example.com/crm-for-dentists", "theme": "industry", "published": "2026-10-01"}]
+
+Search Console rows (one of; default: fetch the last 28 days that have data):
+--gsc FILE: rows with the "page" dimension ({"period", "dimensions", "rows"}, the format of
+         mkt-07's gsc_fetch.py)
+--fetch-period YYYY-MM-DD:YYYY-MM-DD to fetch them with gsc_property from config.json.
+
+URLs are compared after normalising (lowercase host, no trailing slash, no fragment), so
+"https://Example.com/a/" and "https://example.com/a" are the same page.
 
 Per theme: pages published, pages with any impressions, total impressions and clicks, and
 impressions per page. Pages with no rows in Search Console count as zero.
@@ -11,7 +21,8 @@ impressions per page. Pages with no rows in Search Console count as zero.
 Output: data/mkt-08-programmatic-seo/<date>/theme_performance.json
 
 Usage:
-  python3 theme_performance.py --data-repo PATH --product SLUG --pages pages.json (--gsc rows.json | --fetch-period RANGE)
+  python3 theme_performance.py --data-repo PATH --product SLUG (--base-url https://example.com/tools | --pages pages.json) \
+      [--gsc rows.json | --fetch-period RANGE] [--no-check]
 """
 
 from __future__ import annotations
@@ -37,7 +48,7 @@ def aggregate(pages: object, gsc: dict) -> dict:
         raise mc.MktError("The Search Console data must include the page dimension")
     per_page: dict[str, dict] = {}
     for r in gsc.get("rows", []):
-        u = r.get("page")
+        u = mc.normalize_url(r["page"]) if r.get("page") else ""
         if u:
             agg = per_page.setdefault(u, {"impressions": 0, "clicks": 0})
             agg["impressions"] += int(r.get("impressions", 0))
@@ -47,7 +58,7 @@ def aggregate(pages: object, gsc: dict) -> dict:
         if not isinstance(p, dict) or not p.get("url") or not p.get("theme"):
             raise mc.MktError(f"Page {i} needs url and theme")
         t = themes.setdefault(p["theme"], {"theme": p["theme"], "pages": 0, "pages_with_impressions": 0, "impressions": 0, "clicks": 0})
-        stats = per_page.get(p["url"], {"impressions": 0, "clicks": 0})
+        stats = per_page.get(mc.normalize_url(p["url"]), {"impressions": 0, "clicks": 0})
         t["pages"] += 1
         t["pages_with_impressions"] += 1 if stats["impressions"] else 0
         t["impressions"] += stats["impressions"]
@@ -61,19 +72,64 @@ def aggregate(pages: object, gsc: dict) -> dict:
     return {"period": gsc.get("period"), "themes": out}
 
 
-def run(data_repo: str, product: str, pages_path: str, gsc_path: str | None, fetch_period: str | None, http=mc.http_json) -> dict:
+def manifest_pages(pdir: Path, base_url: str, check: bool, opener=None) -> tuple[list[dict], list[dict]]:
+    """Pages from every saved manifest at <base_url>/<slug> (the first generation date is kept).
+    Returns (pages to measure, pages left out because they are not live)."""
+    if not mc.is_url(base_url):
+        raise mc.MktError("--base-url must be an http(s) URL")
+    found: dict[str, dict] = {}
+    for path in mc.list_runs(pdir, SKILL, "manifest"):
+        for p in mc.load_run(path).get("pages", []):
+            found.setdefault(p["slug"], {"url": f"{base_url.rstrip('/')}/{p['slug']}", "theme": p["theme"], "published": path.parent.name})
+    if not found:
+        raise mc.MktError("No pages generated yet (run generate_pages.py first)")
+    pages, not_live = [], []
+    for p in found.values():
+        if not check:
+            pages.append(p)
+            continue
+        st = mc.url_status(p["url"], opener)
+        if st.get("status") in (404, 410):
+            not_live.append({**p, "status": st["status"]})
+        else:
+            pages.append({**p, **({"unchecked": st["error"]} if "error" in st else {})})
+    return pages, not_live
+
+
+def run(
+    data_repo: str,
+    product: str,
+    pages_path: str | None,
+    gsc_path: str | None,
+    fetch_period: str | None,
+    base_url: str | None = None,
+    check: bool = True,
+    http=mc.http_json,
+    opener=None,
+) -> dict:
     pdir = mc.require_product(data_repo, product)
-    if bool(gsc_path) == bool(fetch_period):
-        raise mc.MktError("Give exactly one of --gsc or --fetch-period")
+    if bool(pages_path) == bool(base_url):
+        raise mc.MktError("Give exactly one of --pages or --base-url")
+    if gsc_path and fetch_period:
+        raise mc.MktError("Give --gsc or --fetch-period, not both")
     if gsc_path:
-        gsc = mc.read_input(gsc_path)
+        gsc = mc.unwrap_run(mc.read_input(gsc_path))
     else:
         site = mc.load_config(pdir).get("gsc_property")
         if not site:
             raise mc.MktError("config.json gsc_property is not set")
-        a, b = mc.parse_range(fetch_period or "")
+        a, b = mc.parse_range(fetch_period or mc.trailing_range(28, mc.GSC_DELAY_DAYS))
         gsc = {"period": f"{a}..{b}", "dimensions": ["page"], "rows": mc.gsc_query(site, a, b, ["page"], http=http)}
-    result = aggregate(mc.read_input(pages_path), gsc)
+    not_live: list[dict] = []
+    if base_url:
+        pages, not_live = manifest_pages(pdir, base_url, check, opener)
+        if not pages:
+            raise mc.MktError(f"None of the {len(not_live)} generated pages is live at {base_url} (all returned 404 or 410)")
+    else:
+        pages = mc.read_input(pages_path or "")
+    result = aggregate(pages, gsc)
+    result["not_live"] = not_live
+    result["unchecked"] = [p["url"] for p in (pages if base_url else []) if "unchecked" in p]
     mc.save_run(pdir, SKILL, "theme_performance", result)
     return result
 
@@ -85,6 +141,10 @@ def summarize(result: dict) -> str:
             f"- {t['theme']}: {t['pages']} pages, {t['share_with_impressions']:.0%} with impressions, "
             f"{t['impressions_per_page']:.1f} impressions/page, {t['clicks']} clicks"
         )
+    for p in result.get("not_live", []):
+        lines.append(f"- not live (HTTP {p['status']}), left out: {p['url']}")
+    if result.get("unchecked"):
+        lines.append(f"- could not check from here, counted anyway: {len(result['unchecked'])} pages")
     return "\n".join(lines)
 
 
@@ -92,12 +152,14 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--pages", required=True)
+    ap.add_argument("--pages")
+    ap.add_argument("--base-url", help="Where the generated pages are published: <URL>/<slug>")
+    ap.add_argument("--no-check", action="store_true", help="With --base-url: do not check that each page is live")
     ap.add_argument("--gsc")
     ap.add_argument("--fetch-period")
     args = ap.parse_args()
     try:
-        print(summarize(run(args.data_repo, args.product, args.pages, args.gsc, args.fetch_period)))
+        print(summarize(run(args.data_repo, args.product, args.pages, args.gsc, args.fetch_period, args.base_url, not args.no_check)))
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)

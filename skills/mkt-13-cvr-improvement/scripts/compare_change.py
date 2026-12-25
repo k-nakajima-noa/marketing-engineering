@@ -1,6 +1,12 @@
 """Did a change raise the sign-up or first-use rate?
 
-Input (--input):
+Numbers come from one of:
+- GA4, for a before/after comparison of one landing page (--page and --change-date): visitors
+  are the users who reached --from-stage on that page, conversions the users who reached
+  --to-stage (stage names and events from config.json funnel_stages / funnel_ga4_events).
+  Before = the --days days before the change day, after = the --days days after it (the change
+  day itself is left out, because it mixes both versions). The after period must have ended.
+- --input, for an A/B test or numbers from elsewhere:
 {"design": "ab" | "before_after",
  "metric": "signup rate",
  "control":   {"label": "before / A", "visitors": 4000, "conversions": 120},
@@ -13,12 +19,16 @@ the difference. The result says so; an A/B test is preferred when the site suppo
 
 Output: data/mkt-13-cvr-improvement/<date>/<--name>.json
 
-Usage: python3 compare_change.py --data-repo PATH --product SLUG --input result.json [--name change] [--alpha 0.05]
+Usage:
+  python3 compare_change.py --data-repo PATH --product SLUG --page /lp-a --change-date 2026-11-10 \
+      [--days 28] [--from-stage visit] [--to-stage signup] --name lp-a-headline
+  python3 compare_change.py --data-repo PATH --product SLUG --input result.json [--name change] [--alpha 0.05]
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import re
 import sys
 from pathlib import Path
@@ -31,6 +41,7 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
 import mkt_common as mc  # noqa: E402
 
 SKILL = "mkt-13-cvr-improvement"
+DIMENSION = "landingPagePlusQueryString"  # the same landing-page dimension lp_funnel.py uses
 
 
 def _group(g: object, label: str) -> dict:
@@ -80,11 +91,47 @@ def compare(data: object, alpha: float) -> dict:
     }
 
 
-def run(data_repo: str, product: str, input_path: str, name: str, alpha: float) -> dict:
+def from_ga4(
+    pdir: Path, page: str, change_date: str, days: int, from_stage: str | None, to_stage: str | None, http=mc.http_json, today: str | None = None
+) -> dict:
+    """Before/after numbers for one landing page from GA4."""
+    cfg = mc.load_config(pdir)
+    missing = mc.missing_config(cfg, ["ga4_property_id", "funnel_stages", "funnel_ga4_events"])
+    if missing:
+        raise mc.MktError("config.json keys not set: " + ", ".join(missing))
+    stages, events = cfg["funnel_stages"], cfg["funnel_ga4_events"]
+    a_stage, b_stage = from_stage or stages[0], to_stage or stages[1]
+    for st in (a_stage, b_stage):
+        if st not in stages or st not in events:
+            raise mc.MktError(f"Stage '{st}' is not in funnel_stages with an event in funnel_ga4_events")
+    if stages.index(a_stage) >= stages.index(b_stage):
+        raise mc.MktError("--from-stage must come before --to-stage in funnel_stages")
+    if not 7 <= days <= 90:
+        raise mc.MktError("--days must be between 7 and 90")
+    d = mc.parse_date(change_date, "--change-date")
+    after = f"{(d + dt.timedelta(days=1)).isoformat()}:{(d + dt.timedelta(days=days)).isoformat()}"
+    before = mc.preceding_range(f"{d.isoformat()}:{d.isoformat()}", days)
+    last_complete = mc.parse_date(today or mc.today_str(), "today") - dt.timedelta(days=mc.GA4_DELAY_DAYS)
+    if mc.parse_range(after)[1] > last_complete.isoformat():
+        raise mc.MktError(f"The after period ({after}) has not ended with complete data yet; run again after {(d + dt.timedelta(days=days + mc.GA4_DELAY_DAYS)).isoformat()}")
+    mapping = {a_stage: events[a_stage], b_stage: events[b_stage]}
+    groups = {}
+    for label, period in (("before", before), ("after", after)):
+        s, e = mc.parse_range(period)
+        per_page = mc.ga4_stage_users(cfg["ga4_property_id"], s, e, mapping, extra_dimension=DIMENSION, http=http)
+        counts = per_page.get(page, {a_stage: 0, b_stage: 0})
+        groups[label] = {"label": f"{label} {s}..{e}", "visitors": counts[a_stage], "conversions": min(counts[b_stage], counts[a_stage])}
+    return {"design": "before_after", "metric": f"{a_stage} -> {b_stage} on {page}", "control": groups["before"], "treatment": groups["after"]}
+
+
+def run(data_repo: str, product: str, input_path: str | None, name: str, alpha: float, ga4: dict | None = None, http=mc.http_json) -> dict:
     if not re.fullmatch(r"[a-z0-9_-]+", name):
         raise mc.MktError("--name may contain lowercase letters, digits, _ and -")
     pdir = mc.require_product(data_repo, product)
-    result = compare(mc.read_input(input_path), alpha)
+    if bool(input_path) == bool(ga4):
+        raise mc.MktError("Give either --input, or --page with --change-date")
+    data = mc.read_input(input_path) if input_path else from_ga4(pdir, http=http, **(ga4 or {}))
+    result = compare(data, alpha)
     mc.save_run(pdir, SKILL, name, result)
     return result
 
@@ -93,12 +140,22 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", required=True)
+    ap.add_argument("--input")
+    ap.add_argument("--page", help="Landing page as GA4 reports it (path and query), e.g. /lp-a")
+    ap.add_argument("--change-date", help="The day the change went live (YYYY-MM-DD)")
+    ap.add_argument("--days", type=int, default=28, help="Days before and after the change (default 28)")
+    ap.add_argument("--from-stage", help="Default: the first stage in funnel_stages")
+    ap.add_argument("--to-stage", help="Default: the second stage in funnel_stages")
     ap.add_argument("--name", default="change")
     ap.add_argument("--alpha", type=float, default=0.05)
     args = ap.parse_args()
     try:
-        r = run(args.data_repo, args.product, args.input, args.name, args.alpha)
+        ga4 = None
+        if args.page or args.change_date:
+            if not (args.page and args.change_date):
+                raise mc.MktError("--page and --change-date go together")
+            ga4 = {"page": args.page, "change_date": args.change_date, "days": args.days, "from_stage": args.from_stage, "to_stage": args.to_stage}
+        r = run(args.data_repo, args.product, args.input, args.name, args.alpha, ga4)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)

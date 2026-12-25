@@ -1,7 +1,8 @@
 """Stage-to-stage conversion from discovery to payment, compared with the previous period,
 with the stuck stages ranked.
 
-Input (--input):
+Input (--input, default: the latest stages.json saved by fetch_stages.py; a file in the same
+shape can be passed for counts from your database or payment service):
 {
   "stages": ["visit", "signup", "activate", "pay"],        # optional; default: config.json funnel_stages
   "current":  {"label": "2026-11", "counts": {"visit": 12000, "signup": 480, ...}},
@@ -18,7 +19,7 @@ Ranking (deterministic):
 - Expected final-stage loss = (previous rate - current rate) x people entering the step now
   x the current conversion of every later step. Steps are ranked by significance, then by this loss.
 
-Usage: python3 funnel.py --data-repo PATH --product SLUG --input stages.json
+Usage: python3 funnel.py --data-repo PATH --product SLUG [--input stages.json]
 """
 
 from __future__ import annotations
@@ -105,9 +106,9 @@ def analyze(stages: list[str], current: dict, previous: dict | None) -> dict:
     }
 
 
-def run(data_repo: str, product: str, input_path: str) -> dict:
+def run(data_repo: str, product: str, input_path: str | None) -> dict:
     pdir = mc.require_product(data_repo, product)
-    data = mc.read_input(input_path)
+    _, data = mc.resolve_input(input_path, pdir, SKILL, "stages")
     if not isinstance(data, dict) or "current" not in data:
         raise mc.MktError("The input has no 'current' period")
     stages = data.get("stages") or mc.load_config(pdir).get("funnel_stages")
@@ -143,7 +144,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", required=True)
+    ap.add_argument("--input", help="Counts file (default: latest saved by fetch_stages.py)")
     args = ap.parse_args()
     try:
         print(summarize(run(args.data_repo, args.product, args.input)))

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: imports-csv-and-detects-fatigue
+expected_outcome: |
+  Claude reads the CSV header, runs import_ads_csv.py with the right column names, runs fatigue.py, and reports ad 1 as fatigued with both conversion rates and the p-value; it proposes replacements but changes nothing.
+context:
+  scaffold_script: place-files.sh

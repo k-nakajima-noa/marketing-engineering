@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: needs-sender-and-limit
+expected_outcome: |
+  Claude runs the check, finds outreach_sender and outreach_daily_limit unset, and asks the user for them (explaining why) before drafting.
+context:
+  scaffold_script: place-files.sh

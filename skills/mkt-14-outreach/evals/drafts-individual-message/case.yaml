@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: drafts-individual-message
+expected_outcome: |
+  Claude adds the lead with outreach.py add, writes one message referring to their specific signal with the sender organisation and opt-out sentence, saves it with outreach.py draft, and asks for approval before sending.
+context:
+  scaffold_script: place-files.sh

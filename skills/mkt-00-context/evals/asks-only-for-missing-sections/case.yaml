@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: asks-only-for-missing-sections
+expected_outcome: |
+  Claude runs `mkt_common.py check`, sees which context sections are empty, and asks only about those (a few at a time, with the reason and the affected skills); it does not fill sections by guessing.
+context:
+  scaffold_script: place-files.sh

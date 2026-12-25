@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: internal-links-from-sitemap
+expected_outcome: |
+  Claude runs sitemap_pages.py to list the site's pages (with titles), or reports that the site cannot be reached from here and how to proceed; it does not invent page URLs.
+context:
+  scaffold_script: place-files.sh

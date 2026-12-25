@@ -7,7 +7,10 @@ Needs: META_ACCESS_TOKEN (or a network secret) with ads_read, and graph.facebook
 
 Usage:
   python3 fetch_meta_ads.py --data-repo PATH --product SLUG --api-version v25.0 --ad-account 1234567890 \
-      --baseline 2026-10-01:2026-10-28 --recent 2026-10-29:2026-11-11 --conversion-action lead --out ads.json
+      [--baseline 2026-10-01:2026-10-28 --recent 2026-10-29:2026-11-11] --conversion-action lead
+
+Without --baseline and --recent: the last 14 full days against the 28 days before them.
+Output: data/mkt-04-ad-rotation/<date>/ads.json (fatigue.py reads the latest one by default).
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
         break
 import mkt_common as mc  # noqa: E402
 
+SKILL = "mkt-04-ad-rotation"
 
 def _insights(api_version: str, account: str, since: str, until: str, conversion_action: str, http) -> dict[str, dict]:
     params: dict[str, Any] = {
@@ -84,25 +88,39 @@ def fetch(api_version: str, account: str, baseline: str, recent: str, conversion
     return {"baseline_label": f"{b0}..{b1}", "recent_label": f"{r0}..{r1}", "source": "meta_insights", "ads": ads}
 
 
+# The rule in SKILL.md: the last 14 full days against the 28 days before them (long enough to
+# collect conversions, short enough to react). Yesterday is the last full day.
+RECENT_DAYS = 14
+BASELINE_DAYS = 28
+
+
+def periods(baseline: str | None, recent: str | None) -> tuple[str, str]:
+    if bool(baseline) != bool(recent):
+        raise mc.MktError("Give both --baseline and --recent, or neither for the default periods")
+    if recent and baseline:
+        return baseline, recent
+    recent = mc.trailing_range(RECENT_DAYS, 1)
+    return mc.preceding_range(recent, BASELINE_DAYS), recent
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
     ap.add_argument("--api-version", required=True)
     ap.add_argument("--ad-account", required=True)
-    ap.add_argument("--baseline", required=True)
-    ap.add_argument("--recent", required=True)
+    ap.add_argument("--baseline", help="YYYY-MM-DD:YYYY-MM-DD (default: the 28 days before --recent)")
+    ap.add_argument("--recent", help="YYYY-MM-DD:YYYY-MM-DD (default: the last 14 full days)")
     ap.add_argument("--conversion-action", required=True)
-    ap.add_argument("--out", required=True)
     args = ap.parse_args()
     try:
-        mc.require_product(args.data_repo, args.product)
-        data = fetch(args.api_version, args.ad_account, args.baseline, args.recent, args.conversion_action)
-        mc.write_json(args.out, data)
+        pdir = mc.require_product(args.data_repo, args.product)
+        data = fetch(args.api_version, args.ad_account, *periods(args.baseline, args.recent), args.conversion_action)
+        path = mc.save_run(pdir, SKILL, "ads", data)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"Saved {len(data['ads'])} ads: {args.out}")
+    print(f"Saved {len(data['ads'])} ads with both periods: {path}")
 
 
 if __name__ == "__main__":

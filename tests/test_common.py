@@ -521,3 +521,245 @@ def test_next_page_url_stays_on_host():
     for bad in ("https://evil.example/x", "http://graph.facebook.com/x", "https://graph.facebook.com.evil.example/x"):
         with pytest.raises(mc.MktError, match="another host"):
             mc.next_page_url(bad, "graph.facebook.com")
+
+
+# --- default periods ---
+
+
+def test_periods():
+    assert mc.trailing_range(28, 3, today="2026-03-31") == "2026-03-01:2026-03-28"
+    assert mc.preceding_range("2026-03-01:2026-03-28") == "2026-02-01:2026-02-28"
+    assert mc.preceding_range("2026-03-15:2026-03-28", 28) == "2026-02-15:2026-03-14"
+    assert mc.shift_range("2026-03-01:2026-03-28", 364) == "2025-03-02:2025-03-29"
+    assert mc.month_range(1, today="2026-03-10") == "2026-02-01:2026-02-28"
+    assert mc.month_range(2, today="2026-01-05") == "2025-11-01:2025-11-30"
+    assert mc.range_days("2026-01-01..2026-01-31") == 31
+    for bad in (lambda: mc.trailing_range(0, 1), lambda: mc.trailing_range(1, -1), lambda: mc.month_range(0)):
+        with pytest.raises(mc.MktError):
+            bad()
+
+
+# --- saved runs, history, config, git ---
+
+
+def test_resolve_input(product, tmp_path):
+    with pytest.raises(mc.MktError, match="No saved"):
+        mc.resolve_input(None, product, "s", "n")
+    mc.save_run(product, "s", "n", [1], date="2026-01-01")
+    mc.save_run(product, "s", "n", [2], date="2026-01-08")
+    mc.save_run(product, "s", "other", [9], date="2026-01-08")
+    assert mc.resolve_input(None, product, "s", "n")[1] == [2]
+    assert mc.resolve_input("latest:other", product, "s", "n")[1] == [9]
+    saved = product / "data" / "s" / "2026-01-01" / "n.json"
+    assert mc.resolve_input(str(saved), product, "s", "n")[1] == [1]  # a saved file is unwrapped
+    plain = tmp_path / "plain.json"
+    plain.write_text('{"a": 1}')
+    assert mc.resolve_input(plain, product, "s", "n")[1] == {"a": 1}
+    with pytest.raises(mc.MktError, match="Not a saved run name"):
+        mc.resolve_input("latest:../x", product, "s", "n")
+
+
+def test_record_cli(product, data_repo, tmp_path, capsys):
+    entry = tmp_path / "e.json"
+    entry.write_text(json.dumps({"changes": [{"page": "pricing"}], "proposals": ["update comparison table"]}))
+    mc._main(["record", "--data-repo", str(data_repo), "--product", "demo", "--skill", "mkt-01-competitor-watch",
+              "--type", "analysis", "--status", "pending_approval", "--entry-file", str(entry), "--field", "competitors=2"])
+    h = mc.read_history(product, "mkt-01-competitor-watch")[-1]
+    assert h["type"] == "analysis" and h["status"] == "pending_approval" and h["competitors"] == 2 and h["proposals"]
+    base = {"--skill": "mkt-01-competitor-watch", "--type": "analysis", "--status": "recorded"}
+    for override, extra in (({"--skill": "../x"}, []), ({"--type": "Bad Type"}, []), ({"--status": "done"}, []), ({}, ["--field", "at=now"]), ({}, ["--field", "novalue"])):
+        opts = {**base, **override}
+        args = ["record", "--data-repo", str(data_repo), "--product", "demo", *[x for kv in opts.items() for x in kv], "--field", "x=1", *extra]
+        with pytest.raises(SystemExit) as e:
+            mc._main(args)
+        assert e.value.code == 2
+
+
+def test_config_set_checks_values(product, data_repo, capsys):
+    run = lambda *a: mc._main(["config", *a, "--data-repo", str(data_repo), "--product", "demo"])
+    run("set", "--key", "site_url", "--value", "https://example.com")
+    run("set", "--key", "competitors", "--json", '[{"name": "Acme", "urls": {"pricing": "https://acme.com/pricing"}}]')
+    run("set", "--key", "outreach_daily_limit", "--json", "5")
+    cfg = mc.load_config(product)
+    assert cfg["site_url"] == "https://example.com" and cfg["competitors"][0]["name"] == "Acme" and cfg["outreach_daily_limit"] == 5
+    for args in (
+        ("set", "--key", "site_url", "--value", "example.com"),
+        ("set", "--key", "competitors", "--json", '[{"name": "Acme", "urls": {"pricing": "acme.com"}}]'),
+        ("set", "--key", "funnel_stages", "--json", '["visit"]'),
+        ("set", "--key", "ga4_property_id", "--json", "123"),
+        ("set", "--key", "outreach_daily_limit", "--json", "0"),
+        ("set", "--key", "typo_key", "--value", "x"),
+        ("set", "--key", "language"),
+    ):
+        with pytest.raises(SystemExit) as e:
+            run(*args)
+        assert e.value.code == 2
+    run("unset", "--key", "outreach_daily_limit")
+    assert mc.load_config(product)["outreach_daily_limit"] is None
+    run("show")
+    assert '"site_url": "https://example.com"' in capsys.readouterr().out
+
+
+def test_save_data_repo(tmp_path):
+    import subprocess
+
+    git = lambda *a, cwd: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True)
+    remote = tmp_path / "remote.git"
+    git("init", "-q", "--bare", str(remote), cwd=tmp_path)
+    repo = tmp_path / "data"
+    repo.mkdir()
+    git("init", "-q", cwd=repo)
+    git("config", "user.email", "t@example.com", cwd=repo)
+    git("config", "user.name", "t", cwd=repo)
+    git("remote", "add", "origin", str(remote), cwd=repo)
+    mc.init_data_repo(repo, None, "USD")
+    git("add", "-A", cwd=repo)
+    git("commit", "-qm", "init", cwd=repo)
+    git("push", "-q", "-u", "origin", "HEAD", cwd=repo)
+    (repo / "note.json").write_text("{}")
+    assert mc.save_data_repo(repo, "mkt-01 run") == "Committed and pushed"
+    assert mc.save_data_repo(repo, "again") == "Nothing to commit and pushed"
+    assert "mkt-01 run" in git("log", "--oneline", "-1", cwd=remote).stdout  # it reached the remote
+    with pytest.raises(mc.MktError, match="message"):
+        mc.save_data_repo(repo, " ")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "mkt-data.json").write_text((repo / "mkt-data.json").read_text())
+    with pytest.raises(mc.MktError, match="top folder"):
+        mc.save_data_repo(repo / "sub", "x")
+
+
+# --- HTTP retries ---
+
+
+def _http_error(code, retry_after=None):
+    import email.message
+    import io
+    import urllib.error
+
+    headers = email.message.Message()
+    if retry_after:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError("https://api.example.com/x", code, "err", headers, io.BytesIO(b'{"error": "x"}'))
+
+
+def test_http_json_retries(monkeypatch, _no_waiting):
+    calls = []
+
+    def flaky(req, timeout=None):
+        calls.append(req.get_method())
+        if len(calls) == 1:
+            raise _http_error(429, "5")
+        if len(calls) == 2:
+            raise _http_error(503)
+        return _Resp(b'{"ok": true}')
+
+    monkeypatch.setattr(mc.urllib.request, "urlopen", flaky)
+    assert mc.http_json("GET", "https://api.example.com/x") == {"ok": True}
+    assert _no_waiting == [5.0, 4.0]  # Retry-After honoured, then the second backoff step
+
+
+def test_http_json_does_not_repeat_unsafe_post(monkeypatch, _no_waiting):
+    calls = []
+
+    def fail(req, timeout=None):
+        calls.append(1)
+        raise _http_error(500)
+
+    monkeypatch.setattr(mc.urllib.request, "urlopen", fail)
+    with pytest.raises(mc.MktError, match="HTTP 500"):
+        mc.http_json("POST", "https://api.example.com/x", body={})
+    assert calls == [1] and _no_waiting == []
+    calls.clear()
+    with pytest.raises(mc.MktError, match="HTTP 500"):
+        mc.http_json("POST", "https://api.example.com/x", body={}, idempotent=True)
+    assert len(calls) == 1 + mc.HTTP_RETRIES
+
+
+def test_http_json_rate_limit_retried_even_for_post(monkeypatch, _no_waiting):
+    calls = []
+
+    def limited(req, timeout=None):
+        calls.append(1)
+        if len(calls) < 3:
+            raise _http_error(429, "999")
+        return _Resp(b"{}")
+
+    monkeypatch.setattr(mc.urllib.request, "urlopen", limited)
+    assert mc.http_json("POST", "https://api.example.com/x", body={}) == {}
+    assert _no_waiting == [mc.HTTP_MAX_RETRY_AFTER] * 2
+
+
+# --- web pages ---
+
+
+def test_parse_page():
+    html = """<html><head><title> Pricing | Acme </title><style>.x{}</style></head>
+    <body><nav>Home</nav><h1>Plans</h1><p>Starter <b>10</b> USD</p><script>var a=1</script>
+    <h2>Team &amp; more</h2><div>Business</div><h4>skip</h4></body></html>"""
+    p = mc.parse_page(html)
+    assert p["title"] == "Pricing | Acme"
+    assert p["headings"] == ["H1 Plans", "H2 Team & more"]
+    assert p["text"].splitlines() == ["Home", "Plans", "Starter 10 USD", "Team & more", "Business", "skip"]
+
+
+def test_fetch_page_respects_robots_and_delay(_no_waiting):
+    from conftest import FakeWeb
+
+    web = FakeWeb({
+        "https://a.example/robots.txt": (200, "User-agent: *\nDisallow: /private\n", "text/plain"),
+        "https://a.example/pricing": (200, "<title>P</title><p>x</p>", "text/html; charset=utf-8"),
+        "https://a.example/pdf": (200, b"%PDF", "application/pdf"),
+    })
+    assert mc.fetch_page("https://a.example/pricing", web)["status"] == 200
+    with pytest.raises(mc.MktError, match="robots.txt"):
+        mc.fetch_page("https://a.example/private/x", web)
+    with pytest.raises(mc.MktError, match="not a web page"):
+        mc.fetch_page("https://a.example/pdf", web)
+    with pytest.raises(mc.MktError, match="HTTP 404"):
+        mc.fetch_page("https://a.example/missing", web)
+    assert web.requests.count("https://a.example/robots.txt") == 1  # robots.txt is read once per site
+    assert _no_waiting and all(0 < w <= mc.PAGE_DELAY_SECONDS for w in _no_waiting)
+
+
+def test_robots_missing_and_forbidden():
+    from conftest import FakeWeb
+
+    web = FakeWeb({"https://b.example/x": (200, "<p>ok</p>", "text/html"), "https://c.example/robots.txt": (403, "", "text/plain")})
+    assert mc.robots_allowed("https://b.example/x", web)  # no robots.txt (404): allowed
+    assert not mc.robots_allowed("https://c.example/x", web)  # 401/403: treated as disallow all
+    with pytest.raises(mc.MktError, match="Could not reach"):
+        mc.robots_allowed("https://d.example/x", FakeWeb({"https://d.example/robots.txt": (OSError("blocked"), "", "")}))
+
+
+def test_url_status_and_normalize():
+    from conftest import FakeWeb
+
+    web = FakeWeb({
+        "https://e.example/old": (200, "<p>x</p>", "text/html", "https://e.example/new"),
+        "https://e.example/ok/": (200, "<p>x</p>", "text/html"),
+    })
+    assert mc.url_status("https://e.example/old", web) == {"status": 200, "final_url": "https://e.example/new", "redirected": True}
+    assert mc.url_status("https://e.example/ok", web)["status"] == 404
+    assert mc.url_status("https://e.example/ok/", web)["redirected"] is False
+    assert mc.normalize_url("HTTPS://Example.COM/a/b/#top") == "https://example.com/a/b"
+    assert mc.normalize_url("https://example.com") == "https://example.com/"
+    assert mc.normalize_url("https://example.com/?q=1") == "https://example.com/?q=1"
+
+
+# --- CSV ---
+
+
+def test_csv_helpers(tmp_path):
+    p = tmp_path / "sjis.csv"
+    p.write_bytes("広告ID,表示回数\n1,\"1,234\"\n".encode("cp932"))
+    rows = mc.read_csv_rows(p)
+    assert rows == [{"広告ID": "1", "表示回数": "1,234"}]
+    assert mc.parse_number(rows[0]["表示回数"], "x") == 1234
+    assert mc.parse_number("¥1,200.5", "x") == 1200.5 and mc.parse_number("", "x") == 0 and mc.parse_number("12%", "x") == 12
+    with pytest.raises(mc.MktError, match="not a number"):
+        mc.parse_number("abc", "x")
+    with pytest.raises(mc.MktError, match="Columns"):
+        mc.csv_column(rows[0], "Clicks", "clicks")
+    (tmp_path / "empty.csv").write_text("a,b\n")
+    with pytest.raises(mc.MktError, match="no data rows"):
+        mc.read_csv_rows(tmp_path / "empty.csv")

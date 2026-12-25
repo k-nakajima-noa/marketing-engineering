@@ -4,7 +4,7 @@
 
 日々のマーケティング業務を、Claude と一緒に回せる「仕組み」に変える16個のスキルです。対象は、競合監視、成長分析、広告、SNS、SEO、AI検索での引用、CVR改善、アウトリーチ、利用・課金の促進です。
 
-- **一意に決まる処理はスクリプトが行います。** データの取得、集計、前回との比較、統計検定は、同梱の Python スクリプト（標準ライブラリのみ）が行うので、結果を再現できます。
+- **一意に決まる処理はスクリプトが行います。** データの取得（公開Webページも含む）、期間の計算、CSV の取り込み、集計、前回との比較、統計検定、記録と保存は、同梱の Python スクリプト（標準ライブラリのみ）が行うので、結果を再現できます。
 - **判断は Claude が行います。** 変化の読み取り、訴求の選択、文章やコードの作成を担当します。
 - **決定はあなたが行います。** 公開・投稿・送信・広告の変更・プロダクトの変更は、必ずチャットであなたの承認を得てから行います。定期実行は下書きまでで止まります。
 - **既定ではお金を使いません。** 有料の API とサービスの上限は 0 です。使う場合は、Claude が警告し、公式の料金で試算し、いくらまで許可するかを聞きます。スクリプトは、承認された額を超える呼び出しをしません。
@@ -15,19 +15,19 @@
 | スキル | 内容 | 無料の経路 | 有料の経路（依頼したときだけ） |
 |---|---|---|---|
 | `mkt-00-context` | データ用リポジトリの準備、プロダクトの基本情報の記録、費用の上限の管理 | - | - |
-| `mkt-01-competitor-watch` | 競合のページ・料金・リリース・採用・SNS・広告を追い、打ち出し方の修正案を出す | Webページ、前回との差分 | X API |
+| `mkt-01-competitor-watch` | 競合のページ・料金・リリース・採用・SNS・広告を追い、打ち出し方の修正案を出す | Webページの取得（robots.txt に従う）、前回との差分 | X API |
 | `mkt-02-growth-strategy` | 認知から課金までの詰まっている段階を特定し、成功の基準付きで施策を提案する | GA4、自社DB、統計検定 | データ集約サービス |
 | `mkt-03-competitor-ads` | 長く配信されている競合広告と繰り返される訴求を見つけ、自社の台本と制作指示を作る | 広告ライブラリのサイトとAPI | 広告調査サービス |
-| `mkt-04-ad-rotation` | CVR が落ちたクリエイティブを検出し、承認後に予算を変えずに入れ替える | Meta・Google 広告のレポートAPI | データ連携サービス |
-| `mkt-05-social-content` | ジャンルで伸びている投稿を分析し、台本を作り、自社の結果から学ぶ | YouTube API、Instagram インサイト、公開ページ | X API |
+| `mkt-04-ad-rotation` | CVR が落ちたクリエイティブを検出し、承認後に予算を変えずに入れ替える | Meta・Google 広告のレポートAPI、広告管理画面の CSV | データ連携サービス |
+| `mkt-05-social-content` | ジャンルで伸びている投稿を分析し、台本を作り、自社の結果から学ぶ | YouTube API、Instagram インサイト、分析画面の CSV、公開ページ | X API |
 | `mkt-06-social-listening` | 見込み客の不満や質問をまとめ、投稿の題材・訴求・FAQ にする | Web検索 | X API |
-| `mkt-07-seo-articles` | キーワード調査、検索意図の整理、執筆、CMS への下書き保存 | Search Console、Web検索、WordPress | SEOツール |
-| `mkt-08-programmatic-seo` | データからページを生成し、少数から公開し、需要のあるテーマを広げる | テンプレート、Search Console | SEOツール |
-| `mkt-09-rank-recovery` | 順位の低下を検知してリライトし、回復を追う | Search Console | SEOツール |
-| `mkt-10-ugc-variants` | 当たった動画を1要素ずつ変えて展開し、比較する（先に権利を確認） | 企画、無料の編集、統計 | AI動画・音声サービス |
+| `mkt-07-seo-articles` | キーワード調査、検索意図の整理、執筆、CMS への下書き保存 | Search Console、検索上位ページの見出しの取得、サイトマップ、WordPress | SEOツール |
+| `mkt-08-programmatic-seo` | データからページを生成し、少数から公開し、需要のあるテーマを広げる | テンプレート、公開状態の確認、Search Console | SEOツール |
+| `mkt-09-rank-recovery` | 順位の低下を検知してリライトし、回復を追う | Search Console（前年同期・サイト全体との比較）、ページの公開状態の確認 | SEOツール |
+| `mkt-10-ugc-variants` | 当たった動画を1要素ずつ変えて展開し、比較する（先に権利を確認） | 企画、ffmpeg による編集、統計 | AI動画・音声サービス |
 | `mkt-11-earned-media` | 比較記事や取材募集を見つけ、資料を用意し、承認を得た依頼を1件ずつ送る | Web検索、管理表 | プレス向けデータベース |
 | `mkt-12-ai-search-citations` | AI の回答で自社と競合がどれだけ言及・引用されるかを測り、コンテンツを提案する | Claude 自身の検索による回答 | OpenAI・Perplexity の API |
-| `mkt-13-cvr-improvement` | LP の離脱を見つけ、コードで直し、効果を確かめる | GA4、統計 | テスト・録画ツール |
+| `mkt-13-cvr-improvement` | LP の離脱を見つけ、コードで直し、効果を確かめる | GA4（変更前後の数値も自動取得）、統計 | テスト・録画ツール |
 | `mkt-14-outreach` | 課題が表に出ている見込み客に、1件ずつ承認を得た個別の文面を送り、反応をシグナル別に分析する | Web検索、スパム防止付きの管理表 | 連絡先データベース |
 | `mkt-15-lifecycle` | 行動に合わせた案内をプロダクトに組み込み、問い合わせから改善する | ルールの検証、対象人数の試算、問い合わせの分類 | 配信サービス |
 
@@ -77,6 +77,7 @@
 | `api.x.com` | X API。有料の経路のみ（01・05・06） |
 | `api.openai.com`、`api.perplexity.ai` | 12 の有料の経路 |
 | 自社の WordPress のドメイン | 07 の下書き保存 |
+| 調べる対象の公開Webページ（競合のページ、検索上位のページ、自社サイトとサイトマップ） | 01・07・08・09。robots.txt に従い、同じサイトには1秒以上あけて1ページずつ読みます。届かない環境では、Claude の Web 取得ツールで読んだ内容を `--supplement` で渡します |
 
 ## 認証情報
 
@@ -165,11 +166,12 @@ Search Console と GA4 を読み取り専用で使う手順です。画面の項
 ```
 python3 tools/sync.py          # lib/common_rules.md と lib/mkt_common.py を各スキルにコピー
 python3 -m pytest              # テスト（通信なし）
-python3 tools/package.py       # dist/<skill>.zip を作成
+python3 tools/package.py       # dist/<skill>.zip を作成（各スキルの evals/ は含めない）
 claude plugin validate .       # プラグインとマーケットプレイスの定義を検証
 ```
 
-- 正本は `lib/mkt_common.py` と `lib/common_rules.md` です。`skills/` 内のコピーは編集しないでください。
+- 編集するのは `lib/mkt_common.py` と `lib/common_rules.md` です。`skills/` 内のコピーは `tools/sync.py` が上書きするので、編集しないでください。
+- 各スキルの `evals/` には、スキルの動作確認用のテストケース（1スキルにつき3件以上）があります。形式は `claude plugin eval` が読む公式の形式です。実行すると実際のモデルが動き、利用料がかかります（例: スキルのフォルダで `claude plugin eval . --scaffold --allow-tools Write,Edit,Bash`）。
 - [CONTRIBUTING.md](CONTRIBUTING.md) も参照してください。
 
 ## ライセンス

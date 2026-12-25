@@ -1,13 +1,13 @@
 """Save this run's competitor pages and compare them with the previous run.
 
-Input (--input): the fetched page texts, as JSON
+Input (--input, default: the latest fetched.json saved by fetch_pages.py): the page texts, as JSON
   [{"competitor": "Acme", "page": "pricing", "url": "https://...", "text": "full text", "error": null}]
   For a page that could not be fetched, leave text empty and put the reason in error.
 
 Output: data/mkt-01-competitor-watch/<date>/snapshots.json and changes.json.
 A summary of the changes is printed.
 
-Usage: python3 snapshot_diff.py --data-repo PATH --product SLUG --input fetched.json
+Usage: python3 snapshot_diff.py --data-repo PATH --product SLUG [--input fetched.json]
 """
 
 from __future__ import annotations
@@ -70,9 +70,9 @@ def compare(current: list[dict], previous: list[dict] | None) -> list[dict]:
     return changes
 
 
-def run(data_repo: str, product: str, input_path: str, date: str | None = None) -> dict:
+def run(data_repo: str, product: str, input_path: str | None, date: str | None = None) -> dict:
     pdir = mc.require_product(data_repo, product)
-    current = validate(mc.read_input(input_path))
+    current = validate(mc.resolve_input(input_path, pdir, SKILL, "fetched")[1])
     date = date or mc.today_str()
     previous = mc.previous_run(pdir, SKILL, "snapshots", before_date=date)
     # Keep the last good text for pages that failed this time, so the next run still has a baseline.
@@ -108,7 +108,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", required=True)
+    ap.add_argument("--input", help="Page texts (default: the latest saved by fetch_pages.py)")
     args = ap.parse_args()
     try:
         print(summarize(run(args.data_repo, args.product, args.input)))
