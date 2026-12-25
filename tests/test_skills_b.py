@@ -49,7 +49,7 @@ def test_cluster_mentions_trend(product, data_repo, tmp_path, monkeypatch):
     assert r1["duplicates_removed"] == 1 and all(g["trend"] == "first_run" for g in r1["groups"])
     saved = mc.load_run(mc.list_runs(product, "mkt-06-social-listening", "clusters")[0])
     assert "author" not in str(saved)
-    second = [{"text": "料金が高すぎる"}, {"text": "料金が高すぎて無理"}, {"text": "解約方法が分からない"}]
+    second = [{"text": "料金が高すぎる", "source": "x"}, {"text": "料金が高すぎて無理"}, {"text": "解約方法が分からない"}]
     monkeypatch.setattr(mc, "today_str", lambda: "2026-01-08")
     r2 = listen.run(data_repo, "demo", [write(tmp_path / "b.json", second)], 0.35)
     trends = {g["representative"]: g["trend"] for g in r2["groups"]}
@@ -73,6 +73,10 @@ def test_keyword_plan(product, data_repo, tmp_path):
         {"query": "crm 比較", "page": "/b", "clicks": 1, "impressions": 40, "position": 11},
         {"query": "top", "page": "/c", "clicks": 50, "impressions": 500, "position": 2},
         {"query": "rare", "page": "/d", "clicks": 0, "impressions": 3, "position": 9},
+    ], "query_rows": [  # one search showing both /a and /b counts once here
+        {"query": "crm 比較", "clicks": 4, "impressions": 90, "position": 9.0},
+        {"query": "top", "clicks": 50, "impressions": 500, "position": 2},
+        {"query": "rare", "clicks": 0, "impressions": 3, "position": 9},
     ]}
     serp = [
         {"keyword": "crm 比較", "results": [{"url": u, "headings": ["料金", "機能"]} for u in ("u1", "u2", "u3", "u4")]},
@@ -82,6 +86,9 @@ def test_keyword_plan(product, data_repo, tmp_path):
     r = kplan.run(data_repo, "demo", write(tmp_path / "g.json", gsc), write(tmp_path / "s.json", serp), 50, 3)
     assert [o["query"] for o in r["opportunities"]] == ["crm 比較"]
     assert r["opportunities"][0]["cannibalised"] and r["opportunities"][0]["avg_position"] == 9.0
+    assert r["opportunities"][0]["impressions"] == 90  # not 80 + 40
+    with pytest.raises(mc.MktError, match="query-only rows"):
+        kplan.run(data_repo, "demo", write(tmp_path / "g2.json", {"dimensions": ["query", "page"], "rows": gsc["rows"]}), None, 50, 3)
     g = r["intent_groups"][0]
     assert sorted(g["keywords"]) == ["crm おすすめ", "crm 比較"]
     assert g["common_headings"][0] == {"heading": "料金", "pages": 8}
@@ -94,11 +101,13 @@ def test_wp_draft(product, data_repo, monkeypatch):
     monkeypatch.setenv("WP_APP_PASSWORD", "p")
     calls = []
 
+    current = {"status": "publish", "content": {"raw": "<p>old</p>"}}
+
     def fake(method, url, headers=None, body=None, params=None, **kw):
         calls.append((method, url, headers, body))
         if method == "GET":
-            return {"status": "publish"}
-        return {"id": 5, "status": "draft", "link": "https://example.com/?p=5"}
+            return current
+        return {"id": 5, "status": body.get("status") or current["status"], "link": "https://example.com/?p=5"}
 
     with pytest.raises(mc.MktError, match="site_url"):
         wp.save_draft(data_repo, "demo", "https://example.com", "T", "<p>x</p>", None, None, None, http=fake)
@@ -114,8 +123,16 @@ def test_wp_draft(product, data_repo, monkeypatch):
     r = wp.save_draft(data_repo, "demo", "https://example.com", "T", "<p>x</p>", "my-post", None, None, http=fake)
     assert r["post_id"] == 5 and calls[0][3]["status"] == "draft" and calls[0][2]["Authorization"].startswith("Basic ")
     assert calls[0][1] == "https://example.com/wp-json/wp/v2/posts"
-    with pytest.raises(mc.MktError, match="Only drafts"):
-        wp.save_draft(data_repo, "demo", "https://example.com", "T", "x", None, None, 7, http=fake)
+    calls.clear()
+    proposal = wp.save_draft(data_repo, "demo", "https://example.com", "T", "<p>new</p>", None, None, 7, skill="mkt-09-rank-recovery", http=fake)
+    assert [c[0] for c in calls] == ["GET"]  # a published post is never written to
+    assert proposal["proposal"].startswith("drafts/mkt-09/") and "+<p>new</p>" in (product / proposal["diff"]).read_text()
+    assert mc.read_history(product, "mkt-09-rank-recovery")[-1]["type"] == "cms_rewrite_proposal"
+    current = {"status": "pending"}
+    calls.clear()
+    pend = wp.save_draft(data_repo, "demo", "https://example.com", "T", "x", None, None, 7, http=fake)
+    assert pend["post_status"] == "pending" and "status" not in calls[1][3]  # a post waiting for review stays pending
+    current = {"status": "publish", "content": {"raw": "<p>old</p>"}}
     with pytest.raises(mc.MktError, match="https"):
         wp.save_draft(data_repo, "demo", "http://example.com", "T", "x", None, None, None, http=fake)
     with pytest.raises(mc.MktError, match="instead of draft"):
@@ -155,7 +172,7 @@ def test_generate_pages(product, data_repo, tmp_path):
 
 def test_theme_performance(product, data_repo, tmp_path):
     pages = [{"url": "https://e.com/a", "theme": "industry"}, {"url": "https://e.com/b", "theme": "industry"}, {"url": "https://e.com/c", "theme": "city"}]
-    gsc = {"period": "p", "dimensions": ["page"], "rows": [{"page": "https://e.com/a", "impressions": 100, "clicks": 5}]}
+    gsc = {"period": "2026-01-01..2026-01-28", "dimensions": ["page"], "rows": [{"page": "https://e.com/a", "impressions": 100, "clicks": 5}]}
     r = theme.run(data_repo, "demo", write(tmp_path / "p.json", pages), write(tmp_path / "g.json", gsc), None)
     ind = next(t for t in r["themes"] if t["theme"] == "industry")
     assert ind["pages"] == 2 and ind["share_with_impressions"] == 0.5 and ind["impressions_per_page"] == 50
@@ -187,17 +204,26 @@ def test_recovery(product, data_repo):
     set_config(product, gsc_property="sc-domain:e.com")
     recov.record(data_repo, "demo", "https://e.com/x", ["a"], "2026-01-10", "updated prices")
     recov.record(data_repo, "demo", "https://e.com/y", ["b"], "2026-02-20", "new")
+    asked = []
 
     def fake(method, url, headers=None, body=None, **kw):
+        if body["dimensions"] == ["date"]:
+            return {"rows": [{"keys": ["2026-02-18"]}, {"keys": ["2026-02-19"]}]}  # final data ends three days ago
         assert body["dimensionFilterGroups"][0]["filters"][0]["expression"] == "https://e.com/x"
+        asked.append(body["startDate"])
+        if body["startDate"] < "2025-06-01":  # a year earlier: clicks doubled over the same dates (seasonal)
+            clicks = 7 if body["startDate"] < "2025-01-11" else 14
+            return {"rows": [{"keys": ["a", "https://e.com/x"], "clicks": clicks, "impressions": 100, "position": 8}]}
         if body["startDate"] < "2026-01-10":
             return {"rows": [{"keys": ["a", "https://e.com/x"], "clicks": 7, "impressions": 100, "position": 8}]}
         return {"rows": [{"keys": ["a", "https://e.com/x"], "clicks": 14, "impressions": 120, "position": 4}]}
 
     r = recov.check(data_repo, "demo", 7, today="2026-02-22", http=fake)
-    assert r["checked"][0]["queries"][0]["recovered"] is True
-    assert r["checked"][0]["queries"][0]["before"]["clicks_per_day"] == 1.0
-    assert r["waiting"][0]["page"] == "https://e.com/y"
+    q = r["checked"][0]["queries"][0]
+    assert q["before"]["clicks_per_day"] == 1.0 and q["expected_clicks_per_day"] == 2.0 and q["seasonality_used"]
+    assert q["recovered"] is False  # the rise matches last year's seasonal rise
+    assert r["waiting"][0]["page"] == "https://e.com/y" and r["waiting"][0]["data_until"] == "2026-02-19"
+    assert sorted(asked) == ["2025-01-04", "2025-01-12", "2026-01-03", "2026-01-11"]
     with pytest.raises(mc.MktError):
         recov.record(data_repo, "demo", "/relative", ["a"], "2026-01-10", "")
 
@@ -206,9 +232,15 @@ def test_recovery(product, data_repo):
 
 
 def test_variant_matrix(product, data_repo, tmp_path):
-    base = {"base_id": "v1", "rights": {"basis": "own", "evidence": "contract.pdf"}, "elements": {"hook": "h", "voice": "A"}, "alternatives": {"hook": ["h2", "h3"]}}
+    base = {"base_id": "v1", "rights": {"basis": "own", "evidence": "contract.pdf"}, "elements": {"hook": "h", "voice": "A"}, "alternatives": {"hook": ["h2", "h3"]},
+            "original_results": {"views": 10000, "retained": 3000, "signups": 100}, "min_lift": 0.2}
     r = vmat.run(data_repo, "demo", write(tmp_path / "a.json", base))
     assert [v["variant_id"] for v in r["variants"]] == ["v1.hook1", "v1.hook2"]
+    # sign-ups at 1% need the most views: two-sided test, power 0.8, alpha 0.05 over 4 decisions
+    assert r["views_needed"] == r["views_needed_by_rate"]["signups"] == mc.views_needed(0.01, 0.2, 0.05, 0.8, 4)
+    for bad in ({"min_lift": 0}, {"original_results": {"views": 10}}, {"original_results": {"views": 100, "retained": 0, "signups": 1}}):
+        with pytest.raises(mc.MktError):
+            vmat.plan({**base, **bad})
     with pytest.raises(mc.MktError, match="consent"):
         vmat.plan({**base, "alternatives": {"voice": ["B"]}})
     assert vmat.plan({**base, "rights": {**base["rights"], "synthetic_media_consent": True}, "alternatives": {"voice": ["B"]}})["variants"]
@@ -227,12 +259,16 @@ def test_compare_variants(product, data_repo, tmp_path):
             {"id": "tiny", "views": 10, "retained": 3, "signups": 0},
         ],
     }
+    with pytest.raises(mc.MktError, match="No saved 'plan'"):
+        vcmp.run(data_repo, "demo", write(tmp_path / "v.json", data), 0.05)
+    mc.save_run(product, vcmp.SKILL, "plan", {"variants": [], "views_needed": 5000})
     r = vcmp.run(data_repo, "demo", write(tmp_path / "v.json", data), 0.05)
     v = {x["id"]: x["rates"] for x in r["variants"]}
     assert v["good"]["retained"]["verdict"] == "better" and v["good"]["signups"]["verdict"] == "no clear difference"
     assert v["bad"]["retained"]["verdict"] == "worse"
-    assert v["tiny"]["signups"]["verdict"] == "not enough data"
-    assert vcmp.holm([0.01, None, 0.04, 0.03]) == [0.03, None, 0.06, 0.06]
+    assert v["tiny"]["signups"]["verdict"] == "waiting for views (10 of 5000)"  # judged only at the planned size
+    assert vcmp.compare(data)["variants"][2]["rates"]["signups"]["verdict"] == "not enough data"
+    assert mc.holm([0.01, None, 0.04, 0.03]) == [0.03, None, 0.06, 0.06]
 
 
 # --- mkt-11 ---
@@ -258,51 +294,97 @@ def test_media_tracker(product):
 
 
 def test_citation_stats(product, data_repo, tmp_path, monkeypatch):
-    set_config(product, display_name="Demo", brand_terms=["DemoApp"], site_url="https://www.demo.app",
+    set_config(product, display_name="Demo", brand_terms=["Demo", "デモ"], site_url="https://www.demo.app",
                competitors=[{"name": "Rival", "urls": {"top": "https://rival.com"}}])
     answers = [
-        {"engine": "claude", "question": "best crm?", "answer_text": "Try ＤｅｍｏＡｐｐ or Rival", "cited_urls": ["https://blog.demo.app/x", "https://review.com/r"]},
-        {"engine": "claude", "question": "cheap crm?", "answer_text": "Rival is cheap", "cited_urls": ["https://rival.com/pricing"]},
+        {"engine": "openai", "model": "m", "question": "best crm?", "run": 1, "answer_text": "Try ＤＥＭＯ or Rival", "cited_urls": ["https://blog.demo.app/x", "https://review.com/r"]},
+        {"engine": "openai", "model": "m", "question": "best crm?", "run": 2, "answer_text": "Rival is good; democracy matters", "cited_urls": []},
+        {"engine": "openai", "model": "m", "question": "best crm?", "run": 2, "answer_text": "duplicate of run 2", "cited_urls": []},
+        {"engine": "assistant_web_search", "question": "cheap crm?", "answer_text": "デモアプリが安い", "cited_urls": ["https://rival.com/pricing"]},
     ]
     monkeypatch.setattr(mc, "today_str", lambda: "2026-01-01")
     r = cite.run(data_repo, "demo", [str(write(tmp_path / "a.json", answers))])
-    e = r["engines"]["claude"]["entities"]
-    assert e["Demo"] == {"mention_rate": 0.5, "citation_rate": 0.5}
-    assert e["Rival"] == {"mention_rate": 1.0, "citation_rate": 0.5}
-    answers[1]["answer_text"] = "DemoApp is cheap"
+    e = r["engines"]["openai"]
+    assert e["answers"] == 2  # the same engine, model, question and run counted once
+    assert e["entities"]["Demo"] == {"mention_rate": 0.5, "citation_rate": 0.5}  # "Demo" is not found inside "democracy"
+    assert r["engines"]["assistant_web_search"]["entities"]["Demo"]["mention_rate"] == 1.0  # Japanese terms match inside words
+    assert r["engines"]["assistant_web_search"]["kind"].startswith("assistant")
+    many = [{"engine": "openai", "model": "m", "question": f"q{i}", "run": 1, "answer_text": "Demo" if i < 2 else "none", "cited_urls": []} for i in range(40)]
+    r1 = cite.run(data_repo, "demo", [str(write(tmp_path / "m1.json", many))])
+    for a in many:
+        a["answer_text"] = "Demo"
     monkeypatch.setattr(mc, "today_str", lambda: "2026-01-08")
-    wrapped = write(tmp_path / "b.json", {"data": answers})
-    r2 = cite.run(data_repo, "demo", [str(wrapped)])
-    assert {"engine": "claude", "question": "cheap crm?", "what": "mentioned", "now": True} in r2["changes_since_previous"]
+    r2 = cite.run(data_repo, "demo", [str(write(tmp_path / "m2.json", {"data": many}))])
+    ch = r2["engines"]["openai"]["changes"]["mentioned"]
+    assert ch["before"] == 0.05 and ch["now"] == 1.0 and ch["clear"] is True
+    assert r1["engines"]["openai"]["changes"] == {} or "mentioned" in r1["engines"]["openai"]["changes"]
 
 
-def test_ask_engines_budget_and_parsing(product, data_repo):
-    set_config(product, ai_search_questions=["q1", "q2"])
+def _openai_answer(text="ans", urls=("https://a.com", "https://a.com"), inp=1000, out=100, searches=1):
+    output = [{"type": "web_search_call"}] * searches + [
+        {"type": "message", "content": [{"type": "output_text", "text": text, "annotations": [{"type": "url_citation", "url": u} for u in urls]}]}]
+    return {"output": output, "usage": {"input_tokens": inp, "output_tokens": out}}
+
+
+def test_ask_engines_budget_and_parsing(product, data_repo, monkeypatch):
+    set_config(product, ai_search_questions=["q1", "q2", "q1"])
+    prices = ask.prices(1.0, 4.0, 0.01)  # USD per million input / output tokens, per search
     with pytest.raises(mc.MktError, match="engine"):
-        ask.run(data_repo, "demo", "bing", "m", 0.01, "src", 500, None)
-    r = ask.run(data_repo, "demo", "openai", "m", 0.01, "src", 500, None, http=lambda *a, **k: {})
-    assert r["answers"] == [] and len(r["skipped"]) == 2  # no grant -> nothing is called
-    mc.grant_budget(product, "ask openai", 0.015 * 150, 150.0, "fx")  # enough for one question only
+        ask.run(data_repo, "demo", "bing", "m", prices, "src", 8000, 500, 1, None)
+    est = ask.run(data_repo, "demo", "openai", "m", prices, "src", 8000, 500, 3, None, estimate=True)["estimate"]
+    assert est["answers"] == 6 and est["usd_per_answer"] == pytest.approx(0.008 + 0.002 + 0.01)  # duplicate questions asked once
+    r = ask.run(data_repo, "demo", "openai", "m", prices, "src", 8000, 500, 1, None, http=lambda *a, **k: {})
+    assert r["answers"] == [] and r["stopped"]  # no grant -> nothing is called
+    mc.grant_budget(product, "ask openai", 0.1 * 150, 150.0, "fx")
+    seen = []
 
     def fake(method, url, headers=None, body=None, **kw):
-        assert body["tools"] == [{"type": "web_search"}] and body["max_output_tokens"] == 500
-        return {"output": [{"type": "message", "content": [{"type": "output_text", "text": "ans", "annotations": [{"type": "url_citation", "url": "https://a.com"}, {"type": "url_citation", "url": "https://a.com"}]}]}]}
+        seen.append(body)
+        assert body["tools"] == [{"type": "web_search"}] and body["max_tool_calls"] == 1 and body["max_output_tokens"] == 500
+        return _openai_answer()
 
-    r = ask.run(data_repo, "demo", "openai", "m", 0.01, "src", 500, None, http=fake)
-    assert len(r["answers"]) == 1 and r["answers"][0]["cited_urls"] == ["https://a.com"] and len(r["skipped"]) == 1
+    monkeypatch.setattr(mc, "today_str", lambda: "2026-01-01")
+    r = ask.run(data_repo, "demo", "openai", "m", prices, "src", 8000, 500, 2, None, http=fake)
+    assert len(r["answers"]) == 4 and r["answers"][0]["cited_urls"] == ["https://a.com"] and [a["run"] for a in r["answers"]] == [1, 2, 1, 2]
+    actual = (1000 * 1.0 + 100 * 4.0) / 1e6 + 0.01  # 0.0114 USD each
+    assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(4 * actual * 150)
+    # a second run the same day does not pay again for answers it already has
+    seen.clear()
+    ask.run(data_repo, "demo", "openai", "m", prices, "src", 8000, 500, 2, None, http=fake)
+    assert seen == []
+    # an answer that cost more than was reserved stops the run and is recorded
+    mc.close_budget(product)
+    mc.grant_budget(product, "ask openai", 10, 150.0, "fx")
+    monkeypatch.setattr(mc, "today_str", lambda: "2026-01-02")
+    r = ask.run(data_repo, "demo", "openai", "m", prices, "src", 10, 64, 1, None, http=lambda *a, **k: _openai_answer(inp=50000))
+    assert len(r["answers"]) == 1 and "more than was reserved" in r["stopped"]
+    assert mc.load_budget(product)["ledger"][-1]["type"] == "overrun"
 
 
-def test_ask_perplexity_parsing_and_refund(product, data_repo):
-    set_config(product, ai_search_questions=["q1"])
+def test_ask_engines_failures(product, data_repo, monkeypatch):
+    set_config(product, ai_search_questions=["q1", "q2"])
+    prices = ask.prices(1.0, 4.0, 0.01)
     mc.grant_budget(product, "ask", 100, 150.0, "fx")
-    p = ask.ask_perplexity("q", "sonar", 100, lambda *a, **k: {"choices": [{"message": {"content": "x"}}], "citations": ["https://a.com"], "search_results": [{"url": "https://b.com"}]})
-    assert p["cited_urls"] == ["https://a.com", "https://b.com"]
+    p = ask.ask_perplexity("q", "sonar", 100, lambda *a, **k: {"choices": [{"message": {"content": "x"}}], "citations": ["https://a.com"],
+                                                              "search_results": [{"url": "https://b.com"}], "usage": {"prompt_tokens": 5, "completion_tokens": 7}})
+    assert p["cited_urls"] == ["https://a.com", "https://b.com"] and p["usage"] == {"input_tokens": 5, "output_tokens": 7, "searches": 1}
 
-    def boom(*a, **k):
-        raise mc.MktError("down")
+    def refused(*a, **k):
+        raise mc.HttpStatusError("bad request", 400)
 
-    r = ask.run(data_repo, "demo", "perplexity", "sonar", 0.01, "src", 100, None, http=boom)
-    assert r["answers"] == [] and mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(0)
+    r = ask.run(data_repo, "demo", "perplexity", "sonar", prices, "src", 100, 100, 1, None, http=refused)
+    assert r["answers"] == [] and mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(0)  # refused: returned
+    monkeypatch.setattr(mc, "today_str", lambda: "2026-01-03")
+
+    def lost(*a, **k):
+        raise mc.OutcomeUnknown("timed out")
+
+    r = ask.run(data_repo, "demo", "perplexity", "sonar", prices, "src", 100, 100, 1, None, http=lost)
+    reserved = ask.bound_usd(prices, 100, 100) * 150
+    assert "stays charged" in r["stopped"] and len(r["skipped"]) == 2  # the first stays charged, the second is not asked
+    assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(reserved)
+    with pytest.raises(mc.MktError):
+        ask.ask_openai("q", "m", 100, lambda *a, **k: {"output": []})  # no usage: unexpected shape
 
 
 # --- mkt-13 ---

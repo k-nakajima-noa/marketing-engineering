@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: before-after-from-ga4
-expected_outcome: |
-  Claude runs compare_change.py --page /lp-a --change-date 2026-02-01 (GA4) instead of asking the user to type numbers; it states the before/after caveat, or reports why GA4 could not be read.
-context:
-  scaffold_script: place-files.sh

@@ -4,11 +4,16 @@ Reads competitors[].urls ({"pricing": "https://...", ...}). Each page is fetched
 person's pace, only when the site's robots.txt allows it; scripts, styles and markup are
 removed and the visible text is kept line by line (so the next run can be compared line by line).
 
-Pages that cannot be fetched from here (blocked by robots.txt, an error, or an environment
-whose network does not reach the site) are listed with the reason. Read those with Claude's
-web fetch tool, save their full text, and add them with --supplement:
-  [{"competitor": "Acme", "page": "pricing", "text": "full text"}]
---supplement adds to today's file without fetching again.
+Pages that cannot be fetched from here are listed with the reason, in two groups:
+- refused by robots.txt (or robots.txt answered with a server error, which RFC 9309 treats as
+  refusing the whole site): only text the user copies from the page in their own browser may be
+  added, with "read_with": "user_copy".
+- not reachable (an error, no visible text, or a network that does not reach the site): add the
+  page's full text, copied by the user ("user_copy") or read with Claude's web fetch tool asking
+  for the complete visible text word for word ("web_fetch").
+  [{"competitor": "Acme", "page": "pricing", "read_with": "user_copy", "text": "full text"}]
+--supplement adds to today's file without fetching again. snapshot_diff.py compares a page only
+with a previous text read the same way, because a different way of reading gives different text.
 
 Output: data/mkt-01-competitor-watch/<date>/fetched.json (snapshot_diff.py reads the latest one).
 
@@ -54,9 +59,12 @@ def fetch_all(items: list[dict], opener=None) -> list[dict]:
         try:
             page = mc.fetch_page(t["url"], opener)
             text = mc.parse_page(page["html"])["text"]
-            rows.append({**t, "text": text, "error": None if text.strip() else "the page has no visible text (it may need JavaScript)"})
+            error = None if text.strip() else "the page has no visible text (it may need JavaScript)"
+            rows.append({**t, "text": text, "error": error, "robots_refused": False, "read_with": "script"})
+        except mc.RobotsDisallowed as e:
+            rows.append({**t, "text": "", "error": str(e), "robots_refused": True, "read_with": None})
         except mc.MktError as e:
-            rows.append({**t, "text": "", "error": str(e)})
+            rows.append({**t, "text": "", "error": str(e), "robots_refused": False, "read_with": None})
     return rows
 
 
@@ -76,10 +84,17 @@ def supplement(pdir: Path, items: object) -> list[dict]:
     for i, it in enumerate(items):
         if not isinstance(it, dict) or not it.get("competitor") or not it.get("page") or not (it.get("text") or "").strip():
             raise mc.MktError(f"Supplement item {i} needs competitor, page and the full text")
+        if it.get("read_with") not in ("user_copy", "web_fetch"):
+            raise mc.MktError(f"Supplement item {i}: read_with must be user_copy or web_fetch")
         key = (it["competitor"], it["page"])
         if key not in by_key:
             raise mc.MktError(f"{key[0]} / {key[1]} is not one of today's pages (check the names in config.json)")
-        by_key[key].update(text=it["text"], error=None, read_with="web_fetch")
+        row = by_key[key]
+        if not row.get("error"):
+            raise mc.MktError(f"{key[0]} / {key[1]} was fetched today; only pages that failed can be added")
+        if row.get("robots_refused") and it["read_with"] != "user_copy":
+            raise mc.MktError(f"{key[0]} / {key[1]} is refused by robots.txt; only text the user copied (read_with user_copy) is accepted")
+        row.update(text=it["text"], error=None, read_with=it["read_with"])
     mc.save_run(pdir, SKILL, "fetched", rows)
     return rows
 
@@ -87,9 +102,14 @@ def supplement(pdir: Path, items: object) -> list[dict]:
 def summarize(rows: list[dict]) -> str:
     failed = [r for r in rows if r["error"]]
     lines = [f"{len(rows) - len(failed)} of {len(rows)} pages have text"]
-    if failed:
-        lines.append("Read these with web fetch and add them with --supplement:")
-        lines += [f"- {r['competitor']} / {r['page']}: {r['url']} ({r['error']})" for r in failed]
+    refused = [r for r in failed if r.get("robots_refused")]
+    other = [r for r in failed if not r.get("robots_refused")]
+    if refused:
+        lines.append("Refused by robots.txt (add only text the user copies, read_with user_copy):")
+        lines += [f"- {r['competitor']} / {r['page']}: {r['url']} ({r['error']})" for r in refused]
+    if other:
+        lines.append("Not reachable from here (add the full text, read_with user_copy or web_fetch):")
+        lines += [f"- {r['competitor']} / {r['page']}: {r['url']} ({r['error']})" for r in other]
     return "\n".join(lines)
 
 
@@ -98,7 +118,7 @@ def main() -> None:
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
     ap.add_argument("--only", help="Fetch only this competitor (its name in config.json)")
-    ap.add_argument("--supplement", help="Pages read with web fetch, to add to today's file")
+    ap.add_argument("--supplement", help="Pages that failed, read by the user or with web fetch, to add to today's file")
     args = ap.parse_args()
     try:
         pdir = mc.require_product(args.data_repo, args.product)

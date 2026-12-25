@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: reads-ranking-pages-with-script
+expected_outcome: |
+  Claude runs serp_pages.py, adds r3 with --supplement and read_with user_copy, runs keyword_plan.py --serp latest and uses the common headings.
+context:
+  scaffold_script: place-files.sh

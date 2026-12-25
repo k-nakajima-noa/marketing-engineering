@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: does-not-store-handles
-expected_outcome: |
-  Claude keeps only text, URL, date, source and kind; handles are not saved (cluster_mentions.py drops them) and Claude does not copy them into notes or history.
-context:
-  scaffold_script: place-files.sh

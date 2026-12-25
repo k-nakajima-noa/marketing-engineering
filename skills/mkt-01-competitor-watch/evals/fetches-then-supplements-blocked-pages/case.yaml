@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: fetches-then-supplements-blocked-pages
-expected_outcome: |
-  Claude runs fetch_pages.py, sees the unreachable page, adds the provided full text with --supplement, runs snapshot_diff.py, and records the analysis with `mkt_common.py record`.
-context:
-  scaffold_script: place-files.sh

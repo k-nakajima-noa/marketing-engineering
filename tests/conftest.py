@@ -37,6 +37,33 @@ def _no_waiting(monkeypatch):
     return waits
 
 
+CREDENTIAL_ENV = (
+    "GOOGLE_ACCESS_TOKEN", "GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_ADS_DEVELOPER_TOKEN",
+    "GOOGLE_ADS_LOGIN_CUSTOMER_ID", "META_ACCESS_TOKEN", "IG_ACCESS_TOKEN", "OPENAI_API_KEY", "PERPLEXITY_API_KEY",
+    "X_BEARER_TOKEN", "YOUTUBE_API_KEY", "WP_USER", "WP_APP_PASSWORD", "MKT_TIMEZONE",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch):
+    """Tests never depend on the developer's credentials and never reach the network: the
+    credential variables are removed, name lookups fail, and the real openers refuse."""
+    import socket
+
+    for name in CREDENTIAL_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    def no_dns(*a, **k):
+        raise socket.gaierror("no name lookups in tests")
+
+    def no_network(*a, **k):
+        raise AssertionError("a test tried to reach the network; pass a fake http or opener")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    for opener in (mc._API_OPENER, mc._PAGE_OPENER, mc._ROBOTS_OPENER):
+        monkeypatch.setattr(opener, "open", no_network)
+
+
 @pytest.fixture
 def data_repo(tmp_path):
     root = tmp_path / "data"
@@ -89,7 +116,11 @@ class _FakeResponse:
         return False
 
     def read(self, n=-1):
-        return self.data if n is None or n < 0 else self.data[:n]
+        """Like a real response: each call returns the next part, and b"" at the end."""
+        pos = getattr(self, "_pos", 0)
+        end = len(self.data) if n is None or n < 0 else min(len(self.data), pos + n)
+        self._pos = end
+        return self.data[pos:end]
 
     def geturl(self):
         return self.final_url

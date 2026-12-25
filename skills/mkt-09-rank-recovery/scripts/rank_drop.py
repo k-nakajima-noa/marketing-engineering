@@ -4,8 +4,8 @@ Fetches query x page rows for two periods (or reads them from files) and, for ev
 had clicks before, compares clicks per day and average position. Pairs whose position got
 worse and whose clicks per day fell are listed, ranked by the clicks per day lost.
 
-Default periods: the last 28 days that have data (ending 3 days before today, because Search
-Console data arrives with a delay) against the 28 days before them.
+Default periods: the 28 days that end on the latest day Search Console has final data for (read
+from Search Console itself, because the delay varies) against the 28 days before them.
 
 When the data is fetched here, the facts needed to rule out other causes are added too:
 - the whole site's clicks and impressions in both periods and in the current period a year
@@ -138,12 +138,12 @@ def run(
     else:
         if bool(previous) != bool(current):
             raise mc.MktError("Give both --previous and --current, or neither for the default periods")
-        if not current:
-            current = mc.trailing_range(PERIOD_DAYS, mc.GSC_DELAY_DAYS)
-            previous = mc.preceding_range(current)
         site = mc.load_config(pdir).get("gsc_property")
         if not site:
             raise mc.MktError("config.json gsc_property is not set")
+        if not current:
+            current = mc.range_ending(mc.gsc_last_data_date(site, http=http), PERIOD_DAYS)
+            previous = mc.preceding_range(current)
         pa, pb = mc.parse_range(previous)
         ca, cb = mc.parse_range(current)
         if pb >= ca:

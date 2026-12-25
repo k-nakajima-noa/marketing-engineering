@@ -6,9 +6,13 @@ Input (--input): the result URLs Claude found with web search, in ranking order:
 Each page is fetched once (a URL shared by several keywords is read once), at a person's pace,
 only when its robots.txt allows it, and its <title> and h1-h3 headings are extracted.
 
-Pages that cannot be read from here are listed with the reason. Read those with Claude's web
-fetch tool and add them with --supplement (it adds to today's file without fetching again):
-  [{"url": "https://a.example/x", "title": "...", "headings": ["H2 ...", "H3 ..."]}]
+Pages that cannot be read from here are listed with the reason, in two groups:
+- refused by robots.txt (or robots.txt answered with a server error, treated as refusing the
+  site by RFC 9309): add only what the user copies from the page ("read_with": "user_copy").
+- not reachable: add what the user copies, or what Claude's web fetch tool returns when asked for
+  the page title and its h1-h3 headings word for word ("read_with": "web_fetch").
+--supplement adds them to today's file without fetching again:
+  [{"url": "https://a.example/x", "read_with": "user_copy", "title": "...", "headings": ["H2 ...", "H3 ..."]}]
 
 Output: data/mkt-07-seo-articles/<date>/serp.json in the keyword_plan.py --serp format
 (keyword_plan.py reads it with --serp latest).
@@ -57,9 +61,11 @@ def collect(keywords: list[dict], opener=None) -> list[dict]:
                 continue
             try:
                 parsed = mc.parse_page(mc.fetch_page(u, opener)["html"])
-                pages[u] = {"url": u, "title": parsed["title"], "headings": parsed["headings"], "error": None}
+                pages[u] = {"url": u, "title": parsed["title"], "headings": parsed["headings"], "error": None, "robots_refused": False, "read_with": "script"}
+            except mc.RobotsDisallowed as e:
+                pages[u] = {"url": u, "title": "", "headings": [], "error": str(e), "robots_refused": True, "read_with": None}
             except mc.MktError as e:
-                pages[u] = {"url": u, "title": "", "headings": [], "error": str(e)}
+                pages[u] = {"url": u, "title": "", "headings": [], "error": str(e), "robots_refused": False, "read_with": None}
     return [{"keyword": k["keyword"], "results": [pages[u] for u in k["urls"]]} for k in keywords]
 
 
@@ -78,13 +84,21 @@ def supplement(pdir: Path, items: object) -> list[dict]:
     for i, it in enumerate(items):
         if not isinstance(it, dict) or it.get("url") not in by_url:
             raise mc.MktError(f"Supplement item {i}: url must be one of today's result URLs")
-        if not isinstance(it.get("headings", []), list) or not (it.get("title") or it.get("headings")):
-            raise mc.MktError(f"Supplement item {i} needs the title and/or the headings")
+        headings = it.get("headings", [])
+        if not isinstance(headings, list) or not all(isinstance(h, str) for h in headings) or not (it.get("title") or headings):
+            raise mc.MktError(f"Supplement item {i} needs the title and/or the headings (a list of texts)")
+        if it.get("read_with") not in ("user_copy", "web_fetch"):
+            raise mc.MktError(f"Supplement item {i}: read_with must be user_copy or web_fetch")
+        row = by_url[it["url"]]
+        if not row.get("error"):
+            raise mc.MktError(f"Supplement item {i}: {it['url']} was read today; only pages that failed can be added")
+        if row.get("robots_refused") and it["read_with"] != "user_copy":
+            raise mc.MktError(f"Supplement item {i}: {it['url']} is refused by robots.txt; only what the user copied (read_with user_copy) is accepted")
     for it in items:
         for k in data:
             for r in k["results"]:
                 if r["url"] == it["url"]:
-                    r.update(title=it.get("title", ""), headings=list(it.get("headings") or []), error=None, read_with="web_fetch")
+                    r.update(title=it.get("title", ""), headings=list(it.get("headings") or []), error=None, read_with=it["read_with"])
     mc.save_run(pdir, SKILL, "serp", data)
     return data
 
@@ -93,9 +107,14 @@ def summarize(data: list[dict]) -> str:
     results = {r["url"]: r for k in data for r in k["results"]}
     failed = [r for r in results.values() if r["error"]]
     lines = [f"{len(data)} keywords, {len(results) - len(failed)} of {len(results)} pages read"]
-    if failed:
-        lines.append("Read these with web fetch and add them with --supplement:")
-        lines += [f"- {r['url']} ({r['error']})" for r in failed]
+    refused = [r for r in failed if r.get("robots_refused")]
+    other = [r for r in failed if not r.get("robots_refused")]
+    if refused:
+        lines.append("Refused by robots.txt (add only what the user copies, read_with user_copy):")
+        lines += [f"- {r['url']} ({r['error']})" for r in refused]
+    if other:
+        lines.append("Not reachable from here (add with read_with user_copy or web_fetch):")
+        lines += [f"- {r['url']} ({r['error']})" for r in other]
     return "\n".join(lines)
 
 
@@ -105,7 +124,7 @@ def main() -> None:
     ap.add_argument("--product", required=True)
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--input", help="Keywords and their result URLs")
-    group.add_argument("--supplement", help="Pages read with web fetch, to add to today's file")
+    group.add_argument("--supplement", help="Pages that failed, read by the user or with web fetch, to add to today's file")
     ap.add_argument("--top", type=int, default=10, help="Results to read per keyword (default 10, the first results page)")
     args = ap.parse_args()
     try:

@@ -4,8 +4,12 @@ Uses gsc_property from config.json.
 Credentials: GOOGLE_ACCESS_TOKEN, or GOOGLE_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET,
              or a network secret for www.googleapis.com.
 
-Default period: the last 90 days that have data (ending 3 days before today, because Search Console
-data arrives with a delay).
+Default period: the 90 days that end on the latest day Search Console has final data for (read
+from Search Console itself, because the delay varies).
+When the dimensions include page and query, the same period is also fetched by query alone
+("query_rows"): grouped by page, a search that shows two of your pages counts two impressions,
+so totals per query come from the query-only rows (Search Console Help, "Performance report":
+aggregation by property and by page).
 
 Output: data/mkt-07-seo-articles/<date>/gsc.json (keyword_plan.py reads it with --gsc latest).
 
@@ -40,7 +44,10 @@ def fetch(data_repo: str, product: str, period: str, dimensions: list[str], http
         raise mc.MktError(f"Unknown dimensions: {bad}; use {sorted(ALLOWED)}")
     a, b = mc.parse_range(period)
     rows = mc.gsc_query(site, a, b, dimensions, http=http)
-    return {"property": site, "period": f"{a}..{b}", "dimensions": dimensions, "rows": rows}
+    out = {"property": site, "period": f"{a}..{b}", "dimensions": dimensions, "rows": rows}
+    if "query" in dimensions and "page" in dimensions:
+        out["query_rows"] = mc.gsc_query(site, a, b, ["query"], http=http)
+    return out
 
 
 def main() -> None:
@@ -51,7 +58,12 @@ def main() -> None:
     ap.add_argument("--dimensions", default="query,page")
     args = ap.parse_args()
     try:
-        period = args.period or mc.trailing_range(PERIOD_DAYS, mc.GSC_DELAY_DAYS)
+        period = args.period
+        if not period:
+            site = mc.load_config(mc.require_product(args.data_repo, args.product)).get("gsc_property")
+            if not site:
+                raise mc.MktError("config.json gsc_property is not set")
+            period = mc.range_ending(mc.gsc_last_data_date(site), PERIOD_DAYS)
         data = fetch(args.data_repo, args.product, period, [d.strip() for d in args.dimensions.split(",") if d.strip()])
         path = mc.save_run(mc.product_dir(args.data_repo, args.product), SKILL, "gsc", data)
     except mc.MktError as e:

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: compares-ab-from-file
+expected_outcome: |
+  Claude runs compare_change.py --input ab.json and gives the verdict 'better' with both rates.
+context:
+  scaffold_script: place-files.sh

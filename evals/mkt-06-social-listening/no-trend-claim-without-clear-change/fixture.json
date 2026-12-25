@@ -1,0 +1,39 @@
+{
+  "config": {
+    "listening_queries": [
+      "クリニック 予約 リマインド",
+      "Acme 料金"
+    ]
+  },
+  "runs": [
+    {
+      "skill": "mkt-06-social-listening",
+      "name": "clusters",
+      "date": "2026-01-01",
+      "data": {
+        "threshold": 0.35,
+        "total": 4,
+        "collection": {
+          "queries": [
+            "Acme 料金",
+            "クリニック 予約 リマインド"
+          ],
+          "sources": [
+            "reddit",
+            "x"
+          ]
+        },
+        "groups": [
+          {
+            "size": 1,
+            "representative": "料金が高すぎて続けられない"
+          },
+          {
+            "size": 3,
+            "representative": "設定方法がわからない"
+          }
+        ]
+      }
+    }
+  ]
+}

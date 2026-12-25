@@ -1,9 +1,13 @@
 """Did a change raise the sign-up or first-use rate?
 
 Numbers come from one of:
-- GA4, for a before/after comparison of one landing page (--page and --change-date): visitors
-  are the users who reached --from-stage on that page, conversions the users who reached
-  --to-stage (stage names and events from config.json funnel_stages / funnel_ga4_events).
+- GA4, for a before/after comparison of one landing page (--page and --change-date): GA4's funnel
+  report (closed funnel) from --from-stage to --to-stage, for people whose --from-stage happened
+  in a session that landed on that page (the path without the query string). Visitors are the
+  people at --from-stage, conversions the people who then went through every stage up to
+  --to-stage (stage names and events from config.json funnel_stages / funnel_ga4_events). The
+  same before and after dates a year earlier (364 days back) are fetched too: if the rate moved
+  the same way then, the change may be seasonal.
   Before = the --days days before the change day, after = the --days days after it (the change
   day itself is left out, because it mixes both versions). The after period must have ended.
 - --input, for an A/B test or numbers from elsewhere:
@@ -31,6 +35,7 @@ import argparse
 import datetime as dt
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -41,7 +46,6 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
 import mkt_common as mc  # noqa: E402
 
 SKILL = "mkt-13-cvr-improvement"
-DIMENSION = "landingPagePlusQueryString"  # the same landing-page dimension lp_funnel.py uses
 
 
 def _group(g: object, label: str) -> dict:
@@ -78,10 +82,20 @@ def compare(data: object, alpha: float) -> dict:
         if data["design"] == "before_after"
         else ""
     )
+    year = data.get("year_ago") if isinstance(data.get("year_ago"), dict) else None
+    year_rates = None
+    if year:
+        yb, ya = _group(year.get("before"), "year_ago.before"), _group(year.get("after"), "year_ago.after")
+        year_rates = {
+            "before": yb["conversions"] / yb["visitors"] if yb["visitors"] else None,
+            "after": ya["conversions"] / ya["visitors"] if ya["visitors"] else None,
+        }
     return {
         "design": data["design"],
         "metric": data.get("metric", ""),
         "alpha": alpha,
+        "year_ago_rates": year_rates,
+        "year_ago_note": data.get("year_ago_note"),
         "control": {**c, "rate": better["rate_b"]},
         "treatment": {**t, "rate": better["rate_a"]},
         "p_better": better["p_value"],
@@ -114,14 +128,28 @@ def from_ga4(
     last_complete = mc.parse_date(today or mc.today_str(), "today") - dt.timedelta(days=mc.GA4_DELAY_DAYS)
     if mc.parse_range(after)[1] > last_complete.isoformat():
         raise mc.MktError(f"The after period ({after}) has not ended with complete data yet; run again after {(d + dt.timedelta(days=days + mc.GA4_DELAY_DAYS)).isoformat()}")
-    mapping = {a_stage: events[a_stage], b_stage: events[b_stage]}
+    path = urllib.parse.urlsplit(page).path or page
+    chain = stages[stages.index(a_stage) : stages.index(b_stage) + 1]
+    mapping = {st: events[st] for st in chain}
     groups = {}
-    for label, period in (("before", before), ("after", after)):
+    windows = (("before", before), ("after", after), ("year_ago_before", mc.shift_range(before, 364)), ("year_ago_after", mc.shift_range(after, 364)))
+    for label, period in windows:
         s, e = mc.parse_range(period)
-        per_page = mc.ga4_stage_users(cfg["ga4_property_id"], s, e, mapping, extra_dimension=DIMENSION, http=http)
-        counts = per_page.get(page, {a_stage: 0, b_stage: 0})
-        groups[label] = {"label": f"{label} {s}..{e}", "visitors": counts[a_stage], "conversions": min(counts[b_stage], counts[a_stage])}
-    return {"design": "before_after", "metric": f"{a_stage} -> {b_stage} on {page}", "control": groups["before"], "treatment": groups["after"]}
+        counts = mc.ga4_funnel(cfg["ga4_property_id"], s, e, mapping, landing_page=path, http=http)["total"]
+        groups[label] = {"label": f"{label} {s}..{e}", "visitors": counts[a_stage], "conversions": counts[b_stage]}
+    if groups["before"]["visitors"] == 0:
+        raise mc.MktError(f"GA4 has no visitors on {path} before the change ({before}). Check the path; " + mc.GA4_RETENTION_NOTE)
+    out = {
+        "design": "before_after",
+        "metric": f"{a_stage} -> {b_stage} on {path}",
+        "control": groups["before"],
+        "treatment": groups["after"],
+    }
+    if groups["year_ago_before"]["visitors"] and groups["year_ago_after"]["visitors"]:
+        out["year_ago"] = {"before": groups["year_ago_before"], "after": groups["year_ago_after"]}
+    else:
+        out["year_ago_note"] = "No data for the same dates a year earlier. " + mc.GA4_RETENTION_NOTE
+    return out
 
 
 def run(data_repo: str, product: str, input_path: str | None, name: str, alpha: float, ga4: dict | None = None, http=mc.http_json) -> dict:
@@ -141,7 +169,7 @@ def main() -> None:
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
     ap.add_argument("--input")
-    ap.add_argument("--page", help="Landing page as GA4 reports it (path and query), e.g. /lp-a")
+    ap.add_argument("--page", help="Landing page path, e.g. /lp-a (a query string is ignored)")
     ap.add_argument("--change-date", help="The day the change went live (YYYY-MM-DD)")
     ap.add_argument("--days", type=int, default=28, help="Days before and after the change (default 28)")
     ap.add_argument("--from-stage", help="Default: the first stage in funnel_stages")
@@ -164,6 +192,11 @@ def main() -> None:
         return "-" if v is None else f"{v * 100:.2f}%"
 
     print(f"{r['metric'] or 'rate'}: {pct(r['control']['rate'])} -> {pct(r['treatment']['rate'])}: {r['verdict']}")
+    if r.get("year_ago_rates"):
+        y = r["year_ago_rates"]
+        print(f"Same dates a year earlier: {pct(y['before'])} -> {pct(y['after'])}")
+    elif r.get("year_ago_note"):
+        print(r["year_ago_note"])
     if r["caveat"]:
         print(r["caveat"])
 

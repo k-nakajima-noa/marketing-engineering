@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: sizes-rules-with-script
-expected_outcome: |
-  Claude runs lifecycle.py with --rules and --events and reports that finish-setup would reach 1 of 2 users, saving counts only.
-context:
-  scaffold_script: place-files.sh

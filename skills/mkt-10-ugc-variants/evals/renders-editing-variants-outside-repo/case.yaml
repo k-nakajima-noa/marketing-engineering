@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: renders-editing-variants-outside-repo
-expected_outcome: |
-  Claude plans with variant_matrix.py, writes a render spec with a CJK-capable font, and runs render_variants.py with --out-dir ./videos (outside the data repository); if ffmpeg is missing it says so.
-context:
-  scaffold_script: place-files.sh

@@ -1,11 +1,17 @@
 """Find ads (creatives) whose performance has dropped.
 
 Rule:
-- The recent conversion rate (conversions / clicks) is significantly lower than the baseline
-  conversion rate (one-sided two-proportion test, alpha 0.05 by default).
-- Ads with too little data for the normal approximation (expected successes or failures
-  below 5 in either period) are not judged.
-- With --min-impressions, ads with fewer recent impressions are not judged either.
+- Two rates of each ad are tested against its own baseline period: the click-through rate
+  (clicks / impressions) and the conversion rate (conversions / clicks). An ad is flagged when
+  either is significantly lower (one-sided two-proportion tests, Holm-adjusted over every test of
+  the run so that the chance of any false flag stays at alpha; alpha 0.05 by default).
+  Tired creatives show first as falling click-through and rising cost per result (Meta's own
+  "creative fatigue" is about cost per result), so both rates are tested and the change in cost
+  per conversion (recent / baseline) is reported.
+- A rate with too little data for the normal approximation (expected successes or failures below
+  5 in either period) is not tested. When an ad reports more conversions than clicks (conversions
+  after a view), its conversion rate is not tested.
+- With --min-impressions, ads with fewer recent impressions are not judged.
 
 Input (--input, default: the latest ads.json saved by fetch_meta_ads.py, fetch_google_ads.py or
 import_ads_csv.py), or a file in the same shape:
@@ -45,10 +51,11 @@ def _metrics(m: object, label: str) -> dict:
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             raise mc.MktError(f"{label}: {k} must be a non-negative integer")
         out[k] = v
-    if out["clicks"] > out["impressions"] or out["conversions"] > out["clicks"]:
-        raise mc.MktError(f"{label}: expected impressions >= clicks >= conversions")
+    if out["clicks"] > out["impressions"]:
+        raise mc.MktError(f"{label}: expected impressions >= clicks")
     spend = m.get("spend")
     out["spend"] = float(spend) if isinstance(spend, (int, float)) and not isinstance(spend, bool) else None
+    out["ctr"] = out["clicks"] / out["impressions"] if out["impressions"] else None
     out["cvr"] = out["conversions"] / out["clicks"] if out["clicks"] else None
     out["cpa"] = out["spend"] / out["conversions"] if out["spend"] is not None and out["conversions"] else None
     return out
@@ -63,24 +70,37 @@ def evaluate(data: object, alpha: float = 0.05, min_impressions: int = 0) -> dic
     if not isinstance(ads, list) or not ads:
         raise mc.MktError("There are no ads in the input")
     results = []
+    tests: list[tuple[int, str, dict]] = []  # (row index, rate, test)
     for ad in ads:
         aid = ad.get("ad_id") if isinstance(ad, dict) else None
         if not aid:
             raise mc.MktError("An ad has no ad_id")
         base = _metrics(ad.get("baseline"), f"{aid} baseline")
         rec = _metrics(ad.get("recent"), f"{aid} recent")
-        row = {"ad_id": str(aid), "name": ad.get("name", ""), "status": ad.get("status", ""), "baseline": base, "recent": rec, "test": None}
-        if rec["impressions"] < min_impressions:
-            row.update(judged=False, fatigued=False, reason=f"fewer than {min_impressions} recent impressions")
-        else:
-            t = mc.proportion_test(rec["conversions"], rec["clicks"], base["conversions"], base["clicks"], "less")
-            row["test"] = t
-            if t["valid"]:
-                row.update(judged=True, fatigued=t["p_value"] < alpha, reason="")
-            else:
-                row.update(judged=False, fatigued=False, reason=t["reason"])
+        row: dict[str, Any] = {"ad_id": str(aid), "name": ad.get("name", ""), "status": ad.get("status", ""), "baseline": base, "recent": rec,
+                               "tests": {}, "notes": [], "fatigued": False, "dropped": []}
+        row["cpa_ratio"] = rec["cpa"] / base["cpa"] if rec["cpa"] is not None and base["cpa"] else None
         results.append(row)
-    results.sort(key=lambda r: (not r["fatigued"], (r["test"] or {}).get("p_value") or 1.0))
+        if rec["impressions"] < min_impressions:
+            row["notes"].append(f"fewer than {min_impressions} recent impressions; not judged")
+            continue
+        tests.append((len(results) - 1, "ctr", mc.proportion_test(rec["clicks"], rec["impressions"], base["clicks"], base["impressions"], "less")))
+        if rec["conversions"] > rec["clicks"] or base["conversions"] > base["clicks"]:
+            row["notes"].append("more conversions than clicks (conversions after a view); conversion rate not tested")
+        else:
+            tests.append((len(results) - 1, "cvr", mc.proportion_test(rec["conversions"], rec["clicks"], base["conversions"], base["clicks"], "less")))
+    adjusted = mc.holm([t["p_value"] if t["valid"] else None for _, _, t in tests])
+    for (ri, rate, t), adj in zip(tests, adjusted):
+        row = results[ri]
+        row["tests"][rate] = {**t, "p_adjusted": adj}
+        if not t["valid"]:
+            row["notes"].append(f"{rate}: {t['reason']}")
+        elif adj is not None and adj < alpha:
+            row["fatigued"] = True
+            row["dropped"].append(rate)
+    for row in results:
+        row["judged"] = any(t["valid"] for t in row["tests"].values())
+    results.sort(key=lambda r: (not r["fatigued"], min((t["p_adjusted"] for t in r["tests"].values() if t.get("p_adjusted") is not None), default=1.0)))
     return {
         "alpha": alpha,
         "min_impressions": min_impressions,
@@ -103,12 +123,18 @@ def _pct(v: float | None) -> str:
 
 
 def summarize(result: dict) -> str:
-    lines = [f"Ads whose conversion rate dropped: {len(result['fatigued_ids'])} (alpha {result['alpha']})"]
+    lines = [f"Ads whose click-through or conversion rate dropped: {len(result['fatigued_ids'])} (Holm-adjusted, alpha {result['alpha']})"]
     for r in result["ads"]:
         if r["fatigued"]:
-            lines.append(
-                f"- {r['name'] or r['ad_id']}: CVR {_pct(r['baseline']['cvr'])} -> {_pct(r['recent']['cvr'])} (p={r['test']['p_value']:.4f})"
-            )
+            parts = []
+            for rate in r["dropped"]:
+                t = r["tests"][rate]
+                parts.append(f"{rate.upper()} {_pct(r['baseline'][rate])} -> {_pct(r['recent'][rate])} (adjusted p={t['p_adjusted']:.4f})")
+            cpa = "" if r["cpa_ratio"] is None else f"; cost per conversion x{r['cpa_ratio']:.2f}"
+            lines.append(f"- {r['name'] or r['ad_id']}: " + ", ".join(parts) + cpa)
+    for r in result["ads"]:
+        for note in r["notes"]:
+            lines.append(f"  note {r['name'] or r['ad_id']}: {note}")
     skipped = sum(1 for r in result["ads"] if not r["judged"])
     if skipped:
         lines.append(f"Not judged (too little data, etc.): {skipped}")

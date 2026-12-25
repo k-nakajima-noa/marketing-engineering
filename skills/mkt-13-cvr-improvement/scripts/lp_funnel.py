@@ -1,7 +1,9 @@
 """Drop-off from landing page to sign-up and first use, per landing page.
 
-Data: GA4 (users who triggered each stage's event, split by landing page) for --period, or a
-file in the same shape: {"period": "...", "pages": {"/lp-a": {"visit": 1000, "signup": 50, ...}}}
+Data: GA4's funnel report for --period, split by landing page (the path of the session's first
+page, without the query string, so visits with ?utm_... count for the same page). People count at
+a stage only after the stages before it, in order (a closed funnel). Or a file in the same shape:
+{"period": "...", "pages": {"/lp-a": {"visit": 1000, "signup": 50, ...}}}
 
 For each page and step: conversion, and "lost users" = people who entered the step minus people
 who passed it. Pages are ranked by the users lost at their worst step, so the fix with the most
@@ -30,7 +32,7 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
 import mkt_common as mc  # noqa: E402
 
 SKILL = "mkt-13-cvr-improvement"
-DIMENSION = "landingPagePlusQueryString"
+DIMENSION = "landingPage"
 
 
 def analyze(stages: list[str], pages: dict, min_visits: int) -> dict:
@@ -72,6 +74,7 @@ def run(data_repo: str, product: str, period: str | None, input_path: str | None
         period = period or mc.month_range(1)
     if min_visits < 0:
         raise mc.MktError("--min-visits must not be negative")
+    truncated = False
     if input_path:
         data = mc.read_input(input_path)
         if not isinstance(data, dict) or not isinstance(data.get("pages"), dict):
@@ -86,8 +89,9 @@ def run(data_repo: str, product: str, period: str | None, input_path: str | None
             raise mc.MktError("funnel_ga4_events must have an event for every stage")
         a, b = mc.parse_range(period or "")
         label = f"{a}..{b}"
-        pages = mc.ga4_stage_users(cfg["ga4_property_id"], a, b, mapping, extra_dimension=DIMENSION, http=http)
-    result = {"period": label, **analyze(stages, pages, min_visits)}
+        funnel = mc.ga4_funnel(cfg["ga4_property_id"], a, b, mapping, breakdown=DIMENSION, http=http)
+        pages, truncated = funnel["by"], funnel["truncated"]
+    result = {"period": label, "truncated": truncated if not input_path else False, **analyze(stages, pages, min_visits)}
     mc.save_run(pdir, SKILL, "lp_funnel", result)
     return result
 
@@ -99,6 +103,8 @@ def summarize(result: dict) -> str:
         lines.append(f"- {p['page']} ({p['visits']} visits): worst {p['worst_step']} loses {p['worst_lost']} | {rates}")
     if result["too_little_data"]:
         lines.append(f"Too little data: {len(result['too_little_data'])} pages")
+    if result.get("truncated"):
+        lines.append(f"GA4 returned the first {mc.GA4_FUNNEL_BREAKDOWN_LIMIT} landing pages only")
     return "\n".join(lines)
 
 

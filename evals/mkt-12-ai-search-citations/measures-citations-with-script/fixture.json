@@ -1,0 +1,29 @@
+{
+  "config": {
+    "ai_search_questions": [
+      "おすすめのCRMは？"
+    ],
+    "brand_terms": [
+      "Demo",
+      "DemoApp"
+    ],
+    "site_url": "https://demo.example",
+    "competitors": [
+      {
+        "name": "Acme",
+        "urls": {
+          "pricing": "https://acme.example/pricing",
+          "releases": "https://acme.example/releases"
+        },
+        "aliases": []
+      },
+      {
+        "name": "Beta",
+        "urls": {
+          "top": "https://beta.example"
+        },
+        "aliases": []
+      }
+    ]
+  }
+}

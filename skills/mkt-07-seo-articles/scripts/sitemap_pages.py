@@ -1,7 +1,9 @@
 """List the pages of your own site from its sitemap, to choose internal links for an article.
 
 Reads the sitemap from --sitemap, or the Sitemap: lines of robots.txt, or <site_url>/sitemap.xml
-(in that order). Sitemap index files are followed (up to --max-sitemaps sitemaps). With
+(in that order). Sitemap index files are followed (up to --max-sitemaps sitemaps). Only sitemaps
+and pages on the site's own host (site_url's host or its subdomains) are used, and documents that
+declare a DOCTYPE or entities are refused (the XML risks in Python's documentation). With
 --titles N, the titles of the first N pages are fetched too (one request per page, at a
 person's pace).
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -29,8 +32,15 @@ SKILL = "mkt-07-seo-articles"
 NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
 
 
+def _own(url: str, host: str) -> bool:
+    h = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return bool(host) and (h == host or h.endswith("." + host))
+
+
 def _locs(xml_text: str) -> tuple[str, list[dict]]:
     """("index" | "urlset", entries) of a sitemap document."""
+    if re.search(r"<!(DOCTYPE|ENTITY)", xml_text, re.I):
+        raise mc.MktError("the sitemap declares a DOCTYPE or entities, which is refused")
     try:
         root = ET.fromstring(xml_text.encode("utf-8"))
     except ET.ParseError as e:
@@ -60,6 +70,7 @@ def sitemap_urls(site_url: str, sitemap: str | None, opener=None) -> list[str]:
 
 
 def collect(site_url: str, sitemap: str | None, max_sitemaps: int, opener=None) -> tuple[list[dict], list[str]]:
+    host = (urllib.parse.urlsplit(site_url or sitemap or "").hostname or "").lower().removeprefix("www.")
     queue = sitemap_urls(site_url, sitemap, opener)
     seen: set[str] = set()
     pages: dict[str, dict] = {}
@@ -67,6 +78,9 @@ def collect(site_url: str, sitemap: str | None, max_sitemaps: int, opener=None) 
     while queue and len(seen) < max_sitemaps:
         sm = queue.pop(0)
         if sm in seen:
+            continue
+        if not _own(sm, host):
+            problems.append(f"{sm}: not on {host}, not read")
             continue
         seen.add(sm)
         try:
@@ -78,7 +92,8 @@ def collect(site_url: str, sitemap: str | None, max_sitemaps: int, opener=None) 
             queue += [e["url"] for e in entries]
         else:
             for e in entries:
-                pages.setdefault(e["url"], {**e, "title": ""})
+                if _own(e["url"], host):
+                    pages.setdefault(e["url"], {**e, "title": ""})
     if queue:
         problems.append(f"{len(queue)} more sitemaps not read (--max-sitemaps {max_sitemaps})")
     if not pages and problems:

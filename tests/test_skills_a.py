@@ -121,16 +121,13 @@ def test_fetch_stages_builds_input(product, data_repo, monkeypatch):
     mc.write_json(product / "config.json", cfg)
 
     def fake(method, url, headers=None, body=None, **kw):
-        two = len(body["dimensions"]) == 2
-        rows = [
-            {"dimensionValues": [{"value": "session_start"}] + ([{"value": "Organic"}] if two else []), "metricValues": [{"value": "100"}]},
-            {"dimensionValues": [{"value": "sign_up"}] + ([{"value": "Organic"}] if two else []), "metricValues": [{"value": "9"}]},
-        ]
-        return {
-            "dimensionHeaders": [{"name": "eventName"}] + ([{"name": "sessionDefaultChannelGroup"}] if two else []),
-            "metricHeaders": [{"name": "totalUsers"}],
-            "rows": rows,
-        }
+        seg = "funnelBreakdown" in body
+        dims = [{"name": "funnelStepName"}] + ([{"name": "sessionDefaultChannelGroup"}] if seg else [])
+        rows = []
+        for key in (["RESERVED_TOTAL", "Organic"] if seg else [None]):
+            for i, n in ((1, 100), (2, 9)):
+                rows.append({"dimensionValues": [{"value": f"{i}. s"}] + ([{"value": key}] if key else []), "metricValues": [{"value": str(n)}]})
+        return {"funnelTable": {"dimensionHeaders": dims, "metricHeaders": [{"name": "activeUsers"}], "rows": rows}}
 
     out = stages.build(data_repo, "demo", "2026-11-01:2026-11-30", "2026-10-01:2026-10-31", "sessionDefaultChannelGroup", http=fake)
     assert out["current"]["counts"] == {"visit": 100, "signup": 9}
@@ -186,7 +183,7 @@ def test_ads_archive_fetch(monkeypatch):
             "start_date": "2026-01-01",
             "end_date": None,
             "platforms": [],
-            "url": "",
+            "url": "https://www.facebook.com/ads/library/?id=1",
             "source": "ads_archive_api",
         }
     ]
@@ -222,7 +219,13 @@ def test_fatigue(product, data_repo, tmp_path):
     r = fatigue.run(data_repo, "demo", write(tmp_path / "ads.json", data), 0.05, 0)
     assert r["fatigued_ids"] == ["tired"]
     small = next(a for a in r["ads"] if a["ad_id"] == "small")
-    assert not small["judged"]
+    assert not small["tests"]["cvr"]["valid"]  # too few conversions for the test
+    tired = next(a for a in r["ads"] if a["ad_id"] == "tired")
+    assert tired["dropped"] == ["cvr"] and tired["cpa_ratio"] is None
+    ctr = fatigue.evaluate({"ads": [_ad("ctr", (20000, 2000, 100), (20000, 1000, 50))]})
+    assert ctr["ads"][0]["dropped"] == ["ctr"]  # fewer clicks per impression, same conversions per click
+    view = fatigue.evaluate({"ads": [_ad("view", (20000, 2000, 100), (20000, 50, 80))]})
+    assert "cvr" not in view["ads"][0]["tests"] and "after a view" in view["ads"][0]["notes"][0]
     r2 = fatigue.evaluate(data, 0.05, min_impressions=50000)
     assert r2["fatigued_ids"] == [] and all(not a["judged"] for a in r2["ads"])
     with pytest.raises(mc.MktError, match="impressions >= clicks"):
@@ -235,6 +238,7 @@ def test_fetch_meta_ads(monkeypatch):
     monkeypatch.delenv("META_ACCESS_TOKEN", raising=False)
 
     def fake(method, url, params=None, **kw):
+        assert "inline_link_clicks" in params["fields"].split(",")  # link clicks, not every click
         since = json.loads(params["time_range"])["since"]
         clicks = 100 if since < "2026-10-29" else 80
         return {
@@ -243,13 +247,14 @@ def test_fetch_meta_ads(monkeypatch):
                     "ad_id": "1",
                     "ad_name": "A",
                     "impressions": "1000",
-                    "clicks": str(clicks),
+                    "clicks": "999",
+                    "inline_link_clicks": str(clicks),
                     "spend": "12.5",
                     "actions": [{"action_type": "lead", "value": "7"}, {"action_type": "link_click", "value": "90"}],
                 },
-                {"ad_id": "2", "ad_name": "new", "impressions": "10", "clicks": "1"}
+                {"ad_id": "2", "ad_name": "new", "impressions": "10", "inline_link_clicks": "1"}
                 if since >= "2026-10-29"
-                else {"ad_id": "3", "ad_name": "old", "impressions": "5", "clicks": "0"},
+                else {"ad_id": "3", "ad_name": "old", "impressions": "5", "inline_link_clicks": "0"},
             ]
         }
 
@@ -298,10 +303,14 @@ def test_set_meta_ad_status(product, data_repo, monkeypatch):
         ["111"],
         ["222"],
         "swap A for B",
-        http=lambda m, u, params=None, headers=None, **k: calls.append((m, u, params, headers)),
+        http=lambda m, u, params=None, headers=None, **k: calls.append((m, u, params, headers))
+        or ({"success": True} if m == "POST" else {"effective_status": "ADSET_PAUSED" if u.endswith("/222") else params and "PAUSED"}),
     )
-    assert done == [{"ad_id": "111", "status": "PAUSED"}, {"ad_id": "222", "status": "ACTIVE"}]
+    assert done == [{"ad_id": "111", "status": "PAUSED", "effective_status": "PAUSED"}, {"ad_id": "222", "status": "ACTIVE", "effective_status": "ADSET_PAUSED"}]
+    assert calls[1][2] == {"fields": "status,effective_status"}
     assert calls[0] == ("POST", "https://graph.facebook.com/v25.0/111", {"status": "PAUSED"}, {"Authorization": "Bearer tok"})
+    with pytest.raises(mc.MktError, match="did not confirm"):
+        status.apply(data_repo, "demo", "v25.0", ["111"], [], "ok", http=lambda *a, **k: {"success": False})
     h = mc.read_history(product, "mkt-04-ad-rotation")
     assert h[-1]["approved"] == "swap A for B"
     for args in [(["1"], ["1"], "ok"), ([], [], "ok"), (["1"], [], " ")]:
@@ -315,10 +324,11 @@ def test_set_meta_ad_status_records_partial(product, data_repo):
     def fail_second(m, u, params=None, **k):
         if u.endswith("/222"):
             raise mc.MktError("boom")
+        return {"success": True} if m == "POST" else {"effective_status": "PAUSED"}
 
     with pytest.raises(mc.MktError):
         status.apply(data_repo, "demo", "v25.0", ["111", "222"], [], "ok", http=fail_second)
-    assert mc.read_history(product, "mkt-04-ad-rotation")[-1]["changes"] == [{"ad_id": "111", "status": "PAUSED"}]
+    assert mc.read_history(product, "mkt-04-ad-rotation")[-1]["changes"] == [{"ad_id": "111", "status": "PAUSED", "effective_status": "PAUSED"}]
 
 
 # --- mkt-05 ---
@@ -332,10 +342,11 @@ def test_post_rank(product, data_repo, tmp_path):
         {"post_id": "4", "metrics": {"views": 5}},
     ]
     r = rank.run(data_repo, "demo", [write(tmp_path / "p.json", posts)], "genre", 10)
-    assert [p["post_id"] for p in r["posts"]] == ["1", "3", "2"]
-    assert r["posts"][1]["rate_basis"] == "followers"
+    # per-view and per-follower rates are ranked apart
+    assert [(p["post_id"], p["rate_basis"]) for p in r["posts"]] == [("3", "followers"), ("1", "views"), ("2", "views")]
     assert r["skipped_low_views"] == 1
-    assert r["tags"][0]["tag"] == "format:carousel" and r["tags"][0]["posts"] == 2
+    views_tags = [t for t in r["tags"] if t["rate_basis"] == "views"]
+    assert views_tags[0]["tag"] == "format:carousel" and views_tags[0]["posts"] == 1
     with pytest.raises(mc.MktError):
         rank.score([{"post_id": "x", "metrics": {"views": -1}}])
 

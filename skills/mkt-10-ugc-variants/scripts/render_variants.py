@@ -23,6 +23,8 @@ files can be uploaded as they are. Videos are written to --out-dir, which must b
 data repository (videos are too large for git); the data repository gets a list of what was
 rendered: data/mkt-10-ugc-variants/<date>/renders.json.
 
+Segments must lie inside the video and texts inside the variant's length (checked with ffprobe
+before rendering). ffprobe may take up to 60 seconds and ffmpeg up to an hour per variant.
 Needs ffmpeg and ffprobe on the PATH.
 
 Usage: python3 render_variants.py --data-repo PATH --product SLUG --spec spec.json --out-dir DIR [--only ID]
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -52,10 +55,18 @@ POSITIONS = {"top": "h*0.08", "center": "(h-text_h)/2", "bottom": "h*0.88-text_h
 ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
 
 
+FFPROBE_TIMEOUT = 60  # seconds
+FFMPEG_TIMEOUT = 3600  # seconds per variant
+
+
 def _num(v: object, label: str) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
-        raise mc.MktError(f"{label} must be a number of seconds >= 0")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        raise mc.MktError(f"{label} must be a finite number of seconds >= 0")
     return float(v)
+
+
+def _file_name(variant_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", variant_id)
 
 
 def validate(spec: object, plan: dict) -> dict:
@@ -66,9 +77,14 @@ def validate(spec: object, plan: dict) -> dict:
     if not isinstance(variants, list) or not variants:
         raise mc.MktError("The spec has no variants")
     needs_font = False
+    names: dict[str, str] = {}
     for i, v in enumerate(variants):
         if not isinstance(v, dict) or v.get("variant_id") not in planned:
             raise mc.MktError(f"Variant {i}: variant_id must be one of the planned variants ({', '.join(planned) or 'none planned'})")
+        name = _file_name(v["variant_id"])
+        if name in names:
+            raise mc.MktError(f"{v['variant_id']} and {names[name]} would be written to the same file {name}.mp4; each variant may appear once")
+        names[name] = v["variant_id"]
         if planned[v["variant_id"]]["changed"] in IDENTITY:
             raise mc.MktError(f"{v['variant_id']} changes '{planned[v['variant_id']]['changed']}', which editing cannot do; it needs a re-shoot or a consented paid service")
         segs = v.get("segments") or []
@@ -107,15 +123,39 @@ def _escape(path: Path) -> str:
     return str(path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
 
 
-def has_audio(source: Path) -> bool:
-    r = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", str(source)],
-        capture_output=True,
-        text=True,
-    )
+def probe(source: Path) -> tuple[bool, float]:
+    """(whether the video has an audio stream, its duration in seconds)."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "json", str(source)],
+            capture_output=True,
+            text=True,
+            timeout=FFPROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise mc.MktError(f"ffprobe did not finish reading {source} within {FFPROBE_TIMEOUT} seconds") from e
     if r.returncode != 0:
         raise mc.MktError(f"ffprobe could not read {source}: {r.stderr.strip()[:300]}")
-    return bool(json.loads(r.stdout or "{}").get("streams"))
+    info = json.loads(r.stdout or "{}")
+    audio = any(s.get("codec_type") == "audio" for s in info.get("streams", []))
+    try:
+        duration = float((info.get("format") or {}).get("duration"))
+    except (TypeError, ValueError) as e:
+        raise mc.MktError(f"ffprobe did not report the length of {source}") from e
+    return audio, duration
+
+
+def check_times(variants: list[dict], duration: float) -> None:
+    """Segments must lie inside the video, and texts inside the variant's own length."""
+    for v in variants:
+        segs = v.get("segments") or []
+        for _, e in segs:
+            if e > duration + 1e-6:
+                raise mc.MktError(f"{v['variant_id']}: a segment ends at {e}s, after the video ends ({duration:.2f}s)")
+        length = sum(e - s for s, e in segs) if segs else duration
+        for t in v.get("texts") or []:
+            if t["end"] > length + 1e-6:
+                raise mc.MktError(f"{v['variant_id']}: a text ends at {t['end']}s, after the variant ends ({length:.2f}s)")
 
 
 def command(variant: dict, source: Path, font: Path | None, audio: bool, out: Path, tmp: Path) -> list[str]:
@@ -131,7 +171,7 @@ def command(variant: dict, source: Path, font: Path | None, audio: bool, out: Pa
         parts.append(f"{inputs}concat=n={len(segs)}:v=1:a={1 if audio else 0}[vc]" + ("[ac]" if audio else ""))
         v_label, a_label = "vc", "ac" if audio else None
     for j, t in enumerate(variant.get("texts") or []):
-        text_file = tmp / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', variant['variant_id'])}_{j}.txt"
+        text_file = tmp / f"{_file_name(variant['variant_id'])}_{j}.txt"
         text_file.write_text(str(t["text"]), encoding="utf-8")
         y = POSITIONS[t.get("position", "bottom")]
         parts.append(
@@ -156,14 +196,18 @@ def render(data_repo: str, product: str, spec_path: str, out_dir: str, only: str
     if out == Path(data_repo).resolve() or Path(data_repo).resolve() in out.parents:
         raise mc.MktError("--out-dir must be outside the data repository (videos are too large for git)")
     out.mkdir(parents=True, exist_ok=True)
-    audio = has_audio(spec["source"])
+    audio, duration = probe(spec["source"])
+    check_times(spec["variants"], duration)
     done = []
     with tempfile.TemporaryDirectory() as tmp:
         for v in spec["variants"]:
             if only and v["variant_id"] != only:
                 continue
-            target = out / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', v['variant_id'])}.mp4"
-            r = subprocess.run(command(v, spec["source"], spec["font"], audio, target, Path(tmp)), capture_output=True, text=True)
+            target = out / f"{_file_name(v['variant_id'])}.mp4"
+            try:
+                r = subprocess.run(command(v, spec["source"], spec["font"], audio, target, Path(tmp)), capture_output=True, text=True, timeout=FFMPEG_TIMEOUT)
+            except subprocess.TimeoutExpired as e:
+                raise mc.MktError(f"ffmpeg did not finish {v['variant_id']} within {FFMPEG_TIMEOUT} seconds") from e
             if r.returncode != 0:
                 raise mc.MktError(f"ffmpeg failed for {v['variant_id']}: {r.stderr.strip()[:500]}")
             done.append({"variant_id": v["variant_id"], "file": str(target), "segments": v.get("segments") or [], "texts": v.get("texts") or []})

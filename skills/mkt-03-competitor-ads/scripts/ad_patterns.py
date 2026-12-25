@@ -116,7 +116,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", nargs="+", help="Ad files and/or \"latest\" (default: latest)")
+    ap.add_argument("--input", nargs="+", action="extend", help="Ad files and/or \"latest\" (default: latest; may be repeated)")
     ap.add_argument("--as-of")
     ap.add_argument("--threshold", type=float, default=0.45, help="Character 3-gram similarity to treat copy as the same message (0-1)")
     args = ap.parse_args()

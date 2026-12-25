@@ -1,9 +1,15 @@
 """Count people per funnel stage from GA4 for two periods (free) and save them for funnel.py.
 
-Uses funnel_stages and funnel_ga4_events (stage -> GA4 event name) from config.json.
+Uses funnel_stages and funnel_ga4_events (stage -> GA4 event name) from config.json. People are
+counted with GA4's funnel report (closed funnel): a person counts at a stage only after the
+stages before it, in order, as in GA4's funnel exploration.
 With --segment-dimension (e.g. sessionDefaultChannelGroup) the counts are also split by that dimension.
 
-Periods: without --current, the last full month is compared with the month before it.
+Periods: without --current, the last 28 full days (GA4 data takes about a day) are compared
+with the 28 days before them, so both periods have the same number of days and weekdays. The
+same 28 days a year earlier (364 days back, same weekdays) are counted too, to see seasonality;
+GA4 keeps funnel data for 2 months unless data retention is set to 14 months, so without that
+setting the year-earlier counts are reported as not available.
 With --current and no --previous, only the current period is counted (first run).
 
 Output: data/mkt-02-growth-strategy/<date>/stages.json (funnel.py reads the latest one by default).
@@ -45,19 +51,25 @@ def build(data_repo: str, product: str, current: str, previous: str | None, segm
     periods = {"current": mc.parse_range(current)}
     if previous:
         periods["previous"] = mc.parse_range(previous)
-    out: dict = {"stages": stages}
+        periods["year_ago"] = mc.parse_range(mc.shift_range(current, 364))
+    out: dict = {"stages": stages, "truncated_segments": False}
     for key, (a, b) in periods.items():
-        out[key] = {"label": f"{a}..{b}", "counts": mc.ga4_stage_users(cfg["ga4_property_id"], a, b, mapping, http=http)}
-    if segment_dimension:
-        per = {
-            key: mc.ga4_stage_users(cfg["ga4_property_id"], a, b, mapping, extra_dimension=segment_dimension, http=http)
-            for key, (a, b) in periods.items()
-        }
+        funnel = mc.ga4_funnel(cfg["ga4_property_id"], a, b, mapping, breakdown=segment_dimension, http=http)
+        out[key] = {"label": f"{a}..{b}", "counts": funnel["total"]}
+        if segment_dimension:
+            out.setdefault("_by", {})[key] = funnel["by"]
+            out["truncated_segments"] = out["truncated_segments"] or funnel["truncated"]
+    year = out.get("year_ago")
+    if year and not year["counts"].get(stages[0]):
+        out["year_ago"] = None
+        out["year_ago_note"] = "No data a year earlier. " + mc.GA4_RETENTION_NOTE
+    by = out.pop("_by", None)
+    if by:
         out["segments"] = {}
-        for name, counts in per["current"].items():
+        for name, counts in by["current"].items():
             seg = {"current": {"label": out["current"]["label"], "counts": counts}}
-            if "previous" in per and name in per["previous"]:
-                seg["previous"] = {"label": out["previous"]["label"], "counts": per["previous"][name]}
+            if "previous" in by and name in by["previous"]:
+                seg["previous"] = {"label": out["previous"]["label"], "counts": by["previous"][name]}
             out["segments"][name] = seg
     return out
 
@@ -67,7 +79,8 @@ def run(data_repo: str, product: str, current: str | None, previous: str | None,
     if previous and not current:
         raise mc.MktError("--previous needs --current")
     if not current:
-        current, previous = mc.month_range(1), mc.month_range(2)
+        current = mc.trailing_range(28, mc.GA4_DELAY_DAYS)
+        previous = mc.preceding_range(current)
     data = build(data_repo, product, current, previous, segment_dimension, http=http)
     return mc.save_run(pdir, SKILL, "stages", data)
 

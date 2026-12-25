@@ -3,7 +3,7 @@ import json
 import pytest
 
 import mkt_common as mc
-from conftest import ROOT
+from conftest import ROOT, FakeWeb
 
 
 # --- data repository ---
@@ -58,11 +58,11 @@ def test_require_product_missing(data_repo):
 
 
 def test_save_and_previous_run(product):
-    mc.save_run(product, "s", "n", {"v": 1}, date="2026-01-01")
-    mc.save_run(product, "s", "n", {"v": 2}, date="2026-01-08")
-    assert mc.previous_run(product, "s", "n", before_date="2026-01-08") == {"v": 1}
-    assert mc.previous_run(product, "s", "n", before_date="2026-01-09") == {"v": 2}
-    assert mc.previous_run(product, "s", "n", before_date="2026-01-01") is None
+    mc.save_run(product, "mkt-99-test", "n", {"v": 1}, date="2026-01-01")
+    mc.save_run(product, "mkt-99-test", "n", {"v": 2}, date="2026-01-08")
+    assert mc.previous_run(product, "mkt-99-test", "n", before_date="2026-01-08") == {"v": 1}
+    assert mc.previous_run(product, "mkt-99-test", "n", before_date="2026-01-09") == {"v": 2}
+    assert mc.previous_run(product, "mkt-99-test", "n", before_date="2026-01-01") is None
 
 
 def test_save_run_rejects_bad_date(product):
@@ -71,9 +71,9 @@ def test_save_run_rejects_bad_date(product):
 
 
 def test_history(product):
-    mc.append_history(product, "s", {"decision": "a"})
-    mc.append_history(product, "s", {"decision": "b"})
-    h = mc.read_history(product, "s")
+    mc.append_history(product, "mkt-99-test", {"decision": "a"})
+    mc.append_history(product, "mkt-99-test", {"decision": "b"})
+    h = mc.read_history(product, "mkt-99-test")
     assert [e["decision"] for e in h] == ["a", "b"]
     assert all("at" in e for e in h)
 
@@ -107,8 +107,10 @@ def test_grant_charge_refund_close(product):
     assert cost == pytest.approx(75.0)
     with pytest.raises(mc.BudgetExceeded, match="remaining"):
         mc.charge(product, "svc", 100, 0.005, "src")
-    mc.refund(product, "svc", 25.0, "unused")
+    assert mc.refund(product, "svc", cost, "unused", amount=25.0) == pytest.approx(25.0)
     assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(50.0)
+    with pytest.raises(mc.MktError, match="reservation"):
+        mc.refund(product, "svc", 25.0, "a plain number is not a reservation")
     closed = mc.close_budget(product)
     assert closed["spent"] == pytest.approx(50.0)
     b = mc.load_budget(product)
@@ -124,10 +126,13 @@ def test_grant_cannot_replace_active(product):
         mc.grant_budget(product, "b", 100, 150.0, "fx")
 
 
-def test_expired_grant_can_be_replaced(product):
-    mc.grant_budget(product, "a", 100, 150.0, "fx", expires_at="2000-01-01")
+def test_expired_grant_can_be_replaced(product, monkeypatch):
+    mc.grant_budget(product, "a", 100, 150.0, "fx", expires_at=mc.today_str())
+    monkeypatch.setattr(mc, "today_str", lambda: "2999-01-01")
     mc.grant_budget(product, "b", 100, 150.0, "fx")
-    assert mc.load_budget(product)["active_grant"]["request"] == "b"
+    b = mc.load_budget(product)
+    assert b["active_grant"]["request"] == "b"
+    assert [e["type"] for e in b["ledger"]] == ["grant", "close", "grant"]  # the expired one is closed first
 
 
 def test_grant_rejects_bad_values(product):
@@ -138,10 +143,59 @@ def test_grant_rejects_bad_values(product):
         mc.grant_budget(product, "a", 100, 150.0, "fx", expires_at="tomorrow")
 
 
-def test_expired_grant_blocks(product):
-    mc.grant_budget(product, "a", 100, 150.0, "fx", expires_at="2000-01-01")
+def test_expired_grant_blocks(product, monkeypatch):
+    mc.grant_budget(product, "a", 100, 150.0, "fx", expires_at=mc.today_str())
+    monkeypatch.setattr(mc, "today_str", lambda: "2999-01-01")
     with pytest.raises(mc.BudgetExceeded, match="expired"):
         mc.charge(product, "svc", 1, 0.001, "src")
+
+
+def test_grant_refuses_past_expiry_and_non_finite(product):
+    with pytest.raises(mc.MktError, match="past"):
+        mc.grant_budget(product, "a", 100, 150.0, "fx", expires_at="2000-01-01")
+    for limit, rate in ((float("nan"), 150.0), (float("inf"), 150.0), (100, float("nan"))):
+        with pytest.raises(mc.MktError):
+            mc.grant_budget(product, "a", limit, rate, "fx")
+
+
+def test_charge_refuses_non_finite_and_broken_grant(product):
+    mc.grant_budget(product, "a", 10, 1.0, "fx")
+    for units, price in ((float("nan"), 0.01), (1, float("nan")), (float("inf"), 0.01)):
+        with pytest.raises(mc.MktError):
+            mc.charge(product, "svc", units, price, "src")
+    b = mc.load_budget(product)
+    b["active_grant"]["limit"] = float("nan")
+    mc.write_json(product / "budget.json", b)
+    with pytest.raises(mc.BudgetExceeded, match="broken"):
+        mc.charge(product, "svc", 1, 0.01, "src")
+
+
+def test_refund_ignores_another_grant(product):
+    mc.grant_budget(product, "a", 10, 1.0, "fx")
+    r = mc.charge(product, "svc", 1, 1.0, "src")
+    mc.close_budget(product)
+    mc.grant_budget(product, "b", 10, 1.0, "fx")
+    assert mc.refund(product, "svc", r, "from the old grant") == 0.0
+    assert mc.load_budget(product)["active_grant"]["spent"] == 0.0
+
+
+def test_budget_lock_and_ids(product):
+    (product / "budget.lock").write_text("held")
+    with pytest.raises(mc.BudgetExceeded, match="Another run"), mc._budget_lock(product, wait_seconds=0.01):
+        pass
+    (product / "budget.lock").unlink()
+    assert len({mc._new_id() for _ in range(50)}) == 50
+
+
+def test_settle_returns_or_records_overrun(product):
+    mc.grant_budget(product, "a", 10, 2.0, "fx")
+    r = mc.charge(product, "svc", 1, 1.0, "src")  # 2.0 reserved
+    assert mc.settle(product, "svc", r, 0.5, "cheap") == 0.0
+    assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(0.5)
+    r = mc.charge(product, "svc", 1, 1.0, "src")
+    assert mc.settle(product, "svc", r, 3.0, "dear") == pytest.approx(1.0)
+    b = mc.load_budget(product)
+    assert b["active_grant"]["spent"] == pytest.approx(3.5) and b["ledger"][-1]["type"] == "overrun"
 
 
 def test_tampered_default_blocks(product):
@@ -416,64 +470,81 @@ def test_gsc_query_rejects_bad_input():
         mc.gsc_query("", "2026-01-01", "2026-01-02", ["query"], http=lambda *a, **k: {})
 
 
-def test_ga4_run_report_parses(no_google_env):
-    resp = {
-        "dimensionHeaders": [{"name": "eventName"}],
-        "metricHeaders": [{"name": "eventCount"}, {"name": "rate"}],
-        "rows": [{"dimensionValues": [{"value": "sign_up"}], "metricValues": [{"value": "12"}, {"value": "0.5"}]}],
-    }
-    assert mc.ga4_run_report("123", {}, http=lambda *a, **k: resp) == [{"eventName": "sign_up", "eventCount": 12, "rate": 0.5}]
-    with pytest.raises(mc.MktError):
-        mc.ga4_run_report("abc", {}, http=lambda *a, **k: resp)
+def _funnel_resp(rows, breakdown=None):
+    dims = [{"name": "funnelStepName"}] + ([{"name": breakdown}] if breakdown else [])
+    return {"funnelTable": {"dimensionHeaders": dims, "metricHeaders": [{"name": "activeUsers"}, {"name": "funnelStepCompletionRate"}],
+                            "rows": [{"dimensionValues": [{"value": v} for v in dv], "metricValues": [{"value": str(n)}, {"value": "0.1"}]} for dv, n in rows]}}
 
 
-def test_ga4_stage_users(no_google_env):
-    resp = {
-        "dimensionHeaders": [{"name": "eventName"}, {"name": "sessionDefaultChannelGroup"}],
-        "metricHeaders": [{"name": "totalUsers"}],
-        "rows": [
-            {"dimensionValues": [{"value": "session_start"}, {"value": "Organic"}], "metricValues": [{"value": "100"}]},
-            {"dimensionValues": [{"value": "sign_up"}, {"value": "Organic"}], "metricValues": [{"value": "7"}]},
-            {"dimensionValues": [{"value": "session_start"}, {"value": "Paid"}], "metricValues": [{"value": "50"}]},
-        ],
-    }
+def test_ga4_funnel(no_google_env):
     seen = {}
+    resp = _funnel_resp(
+        [(["1. visit", "RESERVED_TOTAL"], 150), (["2. signup", "RESERVED_TOTAL"], 7), (["1. visit", "Organic"], 100),
+         (["2. signup", "Organic"], 7), (["1. visit", "Paid"], 50)],
+        "sessionDefaultChannelGroup",
+    )
 
     def fake_http(method, url, headers=None, body=None, **kw):
-        seen["body"] = body
+        seen.update(url=url, body=body)
         return resp
 
-    out = mc.ga4_stage_users(
-        "1",
-        "2026-01-01",
-        "2026-01-31",
-        {"visit": "session_start", "signup": "sign_up"},
-        extra_dimension="sessionDefaultChannelGroup",
-        http=fake_http,
-    )
-    assert out == {"Organic": {"visit": 100, "signup": 7}, "Paid": {"visit": 50, "signup": 0}}
-    assert seen["body"]["dimensionFilter"]["filter"]["inListFilter"]["values"] == ["session_start", "sign_up"]
+    out = mc.ga4_funnel("1", "2026-01-01", "2026-01-31", {"visit": "session_start", "signup": "sign_up"},
+                        breakdown="sessionDefaultChannelGroup", http=fake_http)
+    assert out == {"total": {"visit": 150, "signup": 7}, "by": {"Organic": {"visit": 100, "signup": 7}, "Paid": {"visit": 50, "signup": 0}}, "truncated": False}
+    assert seen["url"].endswith("/v1alpha/properties/1:runFunnelReport")
+    assert seen["body"]["funnel"]["isOpenFunnel"] is False
+    assert [s["filterExpression"]["funnelEventFilter"]["eventName"] for s in seen["body"]["funnel"]["steps"]] == ["session_start", "sign_up"]
+    mc.ga4_funnel("1", "2026-01-01", "2026-01-31", {"visit": "session_start", "signup": "sign_up"}, landing_page="/lp", http=fake_http)
+    first = seen["body"]["funnel"]["steps"][0]["filterExpression"]["andGroup"]["expressions"]
+    assert first[1]["funnelFieldFilter"] == {"fieldName": "landingPage", "stringFilter": {"matchType": "EXACT", "value": "/lp"}}
+    for bad in ({"funnelTable": {}}, {}, {"funnelTable": {"dimensionHeaders": [{"name": "funnelStepName"}], "metricHeaders": [{"name": "activeUsers"}],
+                                                          "rows": [{"dimensionValues": [{"value": "9. x"}], "metricValues": [{"value": "1"}]}]}}):
+        with pytest.raises(mc.MktError):
+            mc.ga4_funnel("1", "2026-01-01", "2026-01-31", {"visit": "session_start", "signup": "sign_up"}, http=lambda *a, bad=bad, **k: bad)
     with pytest.raises(mc.MktError):
-        mc.ga4_stage_users("1", "2026-01-01", "2026-01-31", {}, http=fake_http)
-
-
-def test_x_search_requires_grant(product):
-    with pytest.raises(mc.BudgetExceeded):
-        mc.x_recent_search(product, "q", 10, 0.005, "src", http=lambda *a, **k: {})
+        mc.ga4_funnel("abc", "2026-01-01", "2026-01-31", {"visit": "session_start"}, http=fake_http)
+    with pytest.raises(mc.MktError):
+        mc.ga4_funnel("1", "2026-01-01", "2026-01-31", {}, http=fake_http)
 
 
 def test_x_search_charges_and_refunds(product):
     mc.grant_budget(product, "X", 1000, 150.0, "fx")
     pages = iter(
         [
-            {"data": [{"id": str(i)} for i in range(100)], "meta": {"next_token": "t"}},
-            {"data": [{"id": "x"}] * 5, "meta": {}},
+            {"data": [{"id": str(i), "text": "t"} for i in range(100)], "meta": {"next_token": "t"}},
+            {"data": [{"id": "x", "text": "t"}] * 5, "meta": {}},
         ]
     )
-    posts = mc.x_recent_search(product, "q", 150, 0.005, "src", http=lambda *a, **k: next(pages))
-    assert len(posts) == 105
+    posts, stopped = mc.x_recent_search(product, "q", 150, 0.005, "src", http=lambda *a, **k: next(pages))
+    assert len(posts) == 105 and stopped is None
     assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(105 * 0.005 * 150)
 
+
+def test_x_search_keeps_paid_pages_and_charges_lost_ones(product):
+    mc.grant_budget(product, "X", 1000, 1.0, "fx")
+    calls = iter([{"data": [{"id": str(i), "text": "t"} for i in range(100)], "meta": {"next_token": "t"}}])
+
+    def http(*a, **k):
+        try:
+            return next(calls)
+        except StopIteration:
+            raise mc.OutcomeUnknown("timed out after sending") from None
+
+    posts, stopped = mc.x_recent_search(product, "q", 200, 0.01, "src", http=http)
+    assert len(posts) == 100 and "timed out" in stopped
+    assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(200 * 0.01)  # the lost page stays charged
+    mc.close_budget(product)
+    mc.grant_budget(product, "X", 1000, 1.0, "fx")
+
+    def refused(*a, **k):
+        raise mc.HttpStatusError("bad query", 400)
+
+    with pytest.raises(mc.MktError, match="bad query"):
+        mc.x_recent_search(product, "q", 50, 0.01, "src", http=refused)
+    assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(0.0)
+    with pytest.raises(mc.MktError, match="unexpected shape"):
+        mc.x_recent_search(product, "q", 50, 0.01, "src", http=lambda *a, **k: {"data": [{"no": "id"}]})
+    assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(50 * 0.01)
 
 def test_x_search_refunds_on_error(product):
     mc.grant_budget(product, "X", 1000, 150.0, "fx")
@@ -510,7 +581,7 @@ def test_http_json_wraps_os_errors(monkeypatch):
     def boom(*a, **k):
         raise TimeoutError("timed out")
 
-    monkeypatch.setattr(mc.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(mc._API_OPENER, "open", boom)
     with pytest.raises(mc.MktError, match="failed"):
         mc.http_json("GET", "https://example.com/x")
 
@@ -544,19 +615,27 @@ def test_periods():
 
 def test_resolve_input(product, tmp_path):
     with pytest.raises(mc.MktError, match="No saved"):
-        mc.resolve_input(None, product, "s", "n")
-    mc.save_run(product, "s", "n", [1], date="2026-01-01")
-    mc.save_run(product, "s", "n", [2], date="2026-01-08")
-    mc.save_run(product, "s", "other", [9], date="2026-01-08")
-    assert mc.resolve_input(None, product, "s", "n")[1] == [2]
-    assert mc.resolve_input("latest:other", product, "s", "n")[1] == [9]
-    saved = product / "data" / "s" / "2026-01-01" / "n.json"
-    assert mc.resolve_input(str(saved), product, "s", "n")[1] == [1]  # a saved file is unwrapped
+        mc.resolve_input(None, product, "mkt-99-test", "n")
+    mc.save_run(product, "mkt-99-test", "n", [1], date="2026-01-01")
+    mc.save_run(product, "mkt-99-test", "n", [2], date="2026-01-08")
+    mc.save_run(product, "mkt-99-test", "other", [9], date="2026-01-08")
+    assert mc.resolve_input(None, product, "mkt-99-test", "n")[1] == [2]
+    assert mc.resolve_input("latest:other", product, "mkt-99-test", "n")[1] == [9]
+    saved = product / "data" / "mkt-99-test" / "2026-01-01" / "n.json"
+    assert mc.resolve_input(str(saved), product, "mkt-99-test", "n")[1] == [1]  # a saved file is unwrapped
     plain = tmp_path / "plain.json"
     plain.write_text('{"a": 1}')
-    assert mc.resolve_input(plain, product, "s", "n")[1] == {"a": 1}
+    assert mc.resolve_input(plain, product, "mkt-99-test", "n")[1] == {"a": 1}
     with pytest.raises(mc.MktError, match="Not a saved run name"):
-        mc.resolve_input("latest:../x", product, "s", "n")
+        mc.resolve_input("latest:../x", product, "mkt-99-test", "n")
+
+
+def test_save_run_refuses_unsafe_names(product):
+    for skill, name in (("../x", "n"), ("mkt-99-test", "../n"), ("mkt-99-test", "N!"), ("s", "n")):
+        with pytest.raises(mc.MktError):
+            mc.save_run(product, skill, name, [])
+    with pytest.raises(mc.MktError):
+        mc.append_history(product, "../x", {})
 
 
 def test_record_cli(product, data_repo, tmp_path, capsys):
@@ -616,9 +695,15 @@ def test_save_data_repo(tmp_path):
     git("add", "-A", cwd=repo)
     git("commit", "-qm", "init", cwd=repo)
     git("push", "-q", "-u", "origin", "HEAD", cwd=repo)
-    (repo / "note.json").write_text("{}")
+    (repo / "products" / "demo").mkdir(parents=True)
+    (repo / "products" / "demo" / "note.json").write_text("{}")
+    (repo / "scratch.txt").write_text("outside products/ is never committed")
+    (repo / "products" / "demo" / "budget.lock").write_text("123")  # left by a killed run
     assert mc.save_data_repo(repo, "mkt-01 run") == "Committed and pushed"
+    assert "budget.lock" not in git("ls-files", cwd=repo).stdout
+    (repo / "products" / "demo" / "budget.lock").unlink()
     assert mc.save_data_repo(repo, "again") == "Nothing to commit and pushed"
+    assert "scratch.txt" not in git("ls-files", cwd=repo).stdout
     assert "mkt-01 run" in git("log", "--oneline", "-1", cwd=remote).stdout  # it reached the remote
     with pytest.raises(mc.MktError, match="message"):
         mc.save_data_repo(repo, " ")
@@ -626,6 +711,40 @@ def test_save_data_repo(tmp_path):
     (repo / "sub" / "mkt-data.json").write_text((repo / "mkt-data.json").read_text())
     with pytest.raises(mc.MktError, match="top folder"):
         mc.save_data_repo(repo / "sub", "x")
+    # credentials stop the commit; deleting a committed one is allowed
+    (repo / "products" / "demo" / ".env").write_text("X=1")
+    with pytest.raises(mc.MktError, match="credentials"):
+        mc.save_data_repo(repo, "x")
+    (repo / "products" / "demo" / ".env").unlink()
+    (repo / "products" / "demo" / "notes.md").write_text("OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz")
+    with pytest.raises(mc.MktError, match="credential environment variable"):
+        mc.save_data_repo(repo, "x")
+    (repo / "products" / "demo" / "notes.md").write_text("Set OPENAI_API_KEY in the environment. A draft about API keys is fine.")
+    (repo / "products" / "demo" / "tok.json").write_text('{"access_token": "abc"}')
+    with pytest.raises(mc.MktError, match="credential keys"):
+        mc.save_data_repo(repo, "x")
+    (repo / "products" / "demo" / "tok.json").unlink()
+    assert mc.save_data_repo(repo, "notes") == "Committed and pushed"
+    git("rm", "-q", "--cached", "products/demo/notes.md", cwd=repo)
+    (repo / "products" / "demo" / "notes.md").unlink()
+    assert mc.save_data_repo(repo, "remove") == "Committed and pushed"
+
+
+def test_save_data_repo_pushes_a_new_branch(tmp_path):
+    import subprocess
+
+    git = lambda *a, cwd: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True)
+    remote = tmp_path / "remote.git"
+    git("init", "-q", "--bare", str(remote), cwd=tmp_path)
+    repo = tmp_path / "data"
+    repo.mkdir()
+    git("init", "-q", cwd=repo)
+    git("config", "user.email", "t@example.com", cwd=repo)
+    git("config", "user.name", "t", cwd=repo)
+    git("remote", "add", "origin", str(remote), cwd=repo)
+    mc.init_data_repo(repo, None, "USD")
+    assert mc.save_data_repo(repo, "first") == "Committed and pushed"  # no upstream yet: pushed with -u
+    assert "first" in git("log", "--oneline", "-1", "--all", cwd=remote).stdout
 
 
 # --- HTTP retries ---
@@ -653,7 +772,7 @@ def test_http_json_retries(monkeypatch, _no_waiting):
             raise _http_error(503)
         return _Resp(b'{"ok": true}')
 
-    monkeypatch.setattr(mc.urllib.request, "urlopen", flaky)
+    monkeypatch.setattr(mc._API_OPENER, "open", flaky)
     assert mc.http_json("GET", "https://api.example.com/x") == {"ok": True}
     assert _no_waiting == [5.0, 4.0]  # Retry-After honoured, then the second backoff step
 
@@ -665,7 +784,7 @@ def test_http_json_does_not_repeat_unsafe_post(monkeypatch, _no_waiting):
         calls.append(1)
         raise _http_error(500)
 
-    monkeypatch.setattr(mc.urllib.request, "urlopen", fail)
+    monkeypatch.setattr(mc._API_OPENER, "open", fail)
     with pytest.raises(mc.MktError, match="HTTP 500"):
         mc.http_json("POST", "https://api.example.com/x", body={})
     assert calls == [1] and _no_waiting == []
@@ -684,7 +803,7 @@ def test_http_json_rate_limit_retried_even_for_post(monkeypatch, _no_waiting):
             raise _http_error(429, "999")
         return _Resp(b"{}")
 
-    monkeypatch.setattr(mc.urllib.request, "urlopen", limited)
+    monkeypatch.setattr(mc._API_OPENER, "open", limited)
     assert mc.http_json("POST", "https://api.example.com/x", body={}) == {}
     assert _no_waiting == [mc.HTTP_MAX_RETRY_AFTER] * 2
 
@@ -763,3 +882,184 @@ def test_csv_helpers(tmp_path):
     (tmp_path / "empty.csv").write_text("a,b\n")
     with pytest.raises(mc.MktError, match="no data rows"):
         mc.read_csv_rows(tmp_path / "empty.csv")
+
+
+# --- reading exports ---
+
+
+def test_parse_number_separators_and_limits():
+    assert mc.parse_number("1,234", "x") == 1234 and mc.parse_number("12,50", "x") == 12.5
+    assert mc.parse_number("1.234,5", "x") == 1234.5 and mc.parse_number("１２３", "x") == 123
+    assert mc.parse_number("1,234", "x", ",") == 1.234 and mc.parse_number("1.234", "x", ",") == 1234
+    for bad in ("1,23,4", "nan", "inf", "1e3x", True, float("nan")):
+        with pytest.raises(mc.MktError):
+            mc.parse_number(bad, "x")
+
+
+def test_parse_dates_strictly():
+    assert mc.parse_date("2026-01-02T10:00:00Z", "d").isoformat() == "2026-01-02"
+    for bad in ("2026-01-02xyz", "20260102", "2026-1-2", None):
+        with pytest.raises(mc.MktError):
+            mc.parse_date(bad, "d")
+    assert mc.parse_export_date("2026/1/2 10:00", "d").isoformat() == "2026-01-02"
+    assert mc.parse_export_date("Jan 2, 2026", "d", "%b %d, %Y").isoformat() == "2026-01-02"
+    with pytest.raises(mc.MktError, match="date-format"):
+        mc.parse_export_date("2 Jan 2026", "d")
+
+
+def test_read_csv_rows_encodings_and_title_lines(tmp_path):
+    p = tmp_path / "a.csv"
+    p.write_bytes("Report\nID\tValue\n1\t２\n".encode("utf-16"))
+    assert mc.read_csv_rows(p, header_has=["ID"]) == [{"ID": "1", "Value": "２"}]
+    p.write_bytes("ID,名前\n1,あ\n".encode("cp932"))
+    assert mc.read_csv_rows(p)[0]["名前"] == "あ"
+    with pytest.raises(mc.MktError, match="No header line"):
+        mc.read_csv_rows(p, header_has=["Missing"])
+
+
+# --- web pages: public addresses, redirects, robots.txt ---
+
+
+def test_check_public_host():
+    for bad in ("http://localhost/x", "http://127.0.0.1/", "http://169.254.169.254/latest", "http://10.0.0.1/", "http://[::1]/", "http://a.localhost/"):
+        with pytest.raises(mc.MktError, match="public"):
+            mc.check_public_host(bad)
+    mc.check_public_host("https://example.com/")  # not resolvable here: left to the proxy
+    mc.check_public_host("https://93.184.216.34/")
+
+
+def test_api_redirect_to_another_host_is_refused():
+    import urllib.request
+
+    h = mc._SameHostRedirect()
+    req = urllib.request.Request("https://api.example.com/x", headers={"Authorization": "Bearer t"})
+    with pytest.raises(mc.MktError, match="another host"):
+        h.redirect_request(req, None, 302, "Found", {}, "https://evil.example/x")
+    assert h.redirect_request(req, None, 302, "Found", {}, "https://api.example.com/y").full_url == "https://api.example.com/y"
+
+
+def test_page_redirect_checks_address_and_robots(monkeypatch):
+    import urllib.request
+
+    h = mc._PageRedirect(check_robots=True)
+    req = urllib.request.Request("https://a.example/x")
+    with pytest.raises(mc.MktError, match="public"):
+        h.redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1/admin")
+    monkeypatch.setattr(mc, "robots_allowed", lambda url, opener=None: False)
+    with pytest.raises(mc.RobotsDisallowed):
+        h.redirect_request(req, None, 302, "Found", {}, "https://b.example/x")
+
+
+def test_robots_server_error_disallows_the_site():
+    web = FakeWeb({"https://r.example/robots.txt": (503, "", "text/plain"), "https://r.example/p": (200, "<p>x</p>", "text/html")})
+    with pytest.raises(mc.RobotsDisallowed, match="RFC 9309"):
+        mc.fetch_page("https://r.example/p", web)
+
+
+def test_url_status_reads_no_body():
+    class NoRead:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, *a):
+            raise AssertionError("the body was read")
+
+        def geturl(self):
+            return "https://s.example/p"
+
+    def opener(req, timeout=None):
+        if req.full_url.endswith("/robots.txt"):
+            return FakeWeb({req.full_url: (404, "", "text/plain")})(req)
+        return NoRead()
+
+    assert mc.url_status("https://s.example/p", opener) == {"status": 200, "final_url": "https://s.example/p", "redirected": False}
+
+
+def test_fetch_page_total_time_limit(monkeypatch):
+    monkeypatch.setattr(mc, "PAGE_TOTAL_SECONDS", -1)  # any page now takes "too long"
+    web = FakeWeb({"https://t.example/robots.txt": (404, "", "text/plain"), "https://t.example/p": (200, "x" * 200000, "text/html")})
+    with pytest.raises(mc.MktError, match="longer than"):
+        mc.fetch_page("https://t.example/p", web)
+
+
+# --- Search Console: the last day with final data, no silent truncation ---
+
+
+def test_gsc_last_data_date_and_truncation(no_google_env, monkeypatch):
+    monkeypatch.setenv("GOOGLE_ACCESS_TOKEN", "t")
+    rows = {"rows": [{"keys": ["2026-03-26"]}, {"keys": ["2026-03-28"]}]}
+    assert mc.gsc_last_data_date("sc-domain:e.example", today="2026-03-31", http=lambda *a, **k: rows).isoformat() == "2026-03-28"
+    with pytest.raises(mc.MktError, match="no data"):
+        mc.gsc_last_data_date("sc-domain:e.example", today="2026-03-31", http=lambda *a, **k: {"rows": []})
+    assert mc.range_ending(mc.parse_date("2026-03-28", "d"), 28) == "2026-03-01:2026-03-28"
+    full = {"rows": [{"keys": [str(i)], "clicks": 1} for i in range(10)]}
+    with pytest.raises(mc.MktError, match="more than 20 rows"):
+        mc.gsc_query("sc-domain:e.example", "2026-01-01", "2026-01-31", ["query"], row_limit=10, max_rows=20, http=lambda *a, **k: full)
+
+
+# --- statistics and text ---
+
+
+def test_views_needed_and_holm():
+    assert mc.views_needed(0.3, 0.2, 0.05) == 963  # the textbook value for 30% -> 36%, power 0.8
+    assert mc.views_needed(0.3, 0.2, 0.05, tests=4) > 963
+    for bad in ((0, 0.2, 0.05), (0.3, 0, 0.05), (0.9, 0.2, 0.05)):
+        with pytest.raises(mc.MktError):
+            mc.views_needed(*bad)
+    assert mc.holm([0.01, None, 0.04, 0.03]) == [0.03, None, 0.06, 0.06]
+    assert mc.mask_contacts("a@b.co 090-1234-5678") == "[email] [phone]"
+
+
+# --- context.md, drafts and config history ---
+
+
+def test_context_section_draft_and_config_history(product, tmp_path):
+    left = mc.unfilled_sections((product / "context.md").read_text(encoding="utf-8"))
+    title = left[0]
+    still = mc.set_context_section(product, title, "Small clinics (the user's words)")
+    assert title not in still and "Small clinics" in (product / "context.md").read_text(encoding="utf-8")
+    with pytest.raises(mc.MktError, match="no section"):
+        mc.set_context_section(product, "Nope", "x")
+    with pytest.raises(mc.MktError, match="headings"):
+        mc.set_context_section(product, title, "## another")
+    src = tmp_path / "script.md"
+    src.write_text("draft")
+    rel = mc.save_draft_file(product, "mkt-05-social-content", src, date="2026-01-01")
+    assert str(rel) == "drafts/mkt-05/2026-01-01/script.md"
+    with pytest.raises(mc.MktError, match="already exists"):
+        mc.save_draft_file(product, "mkt-05-social-content", src, date="2026-01-01")
+    with pytest.raises(mc.MktError):
+        mc.save_draft_file(product, "mkt-05-social-content", src, name="../x")
+    mc.set_config(product, "language", "ja")
+    mc.set_config(product, "language", "en")
+    mc.set_config(product, "language", "")
+    mc.set_config(product, "ad_accounts", {"meta": "123", "google_ads": "1234567890"})
+    with pytest.raises(mc.MktError):
+        mc.set_config(product, "ad_accounts", {"meta": "act_123"})
+    h = [e for e in mc.read_history(product, "mkt-00-context") if e["type"] in ("config_update", "context_update")]
+    assert [(e["type"], e.get("key") or e.get("section"), e.get("change")) for e in h] == [
+        ("context_update", title, None), ("config_update", "language", "set"), ("config_update", "language", "changed"),
+        ("config_update", "language", "cleared"), ("config_update", "ad_accounts", "set")]
+
+
+def test_wordpress_site_check_and_probe_needs_config():
+    with pytest.raises(mc.MktError, match="data-repo"):
+        mc.probe("wordpress", wp_site="https://example.com", http=lambda *a, **k: {"id": 1})
+    with pytest.raises(mc.MktError, match="subdomain"):
+        mc.probe("wordpress", wp_site="https://evil.example", wp_config={"site_url": "https://example.com"}, http=lambda *a, **k: {"id": 1})
+    assert mc.probe("wordpress", wp_site="https://www.example.com", wp_config={"site_url": "https://example.com"}, http=lambda *a, **k: {"id": 1}) == "WordPress: signed in"
+
+
+def test_latest_runs(product):
+    mc.save_run(product, "mkt-01-competitor-watch", "changes", [], date="2026-01-01")
+    mc.save_run(product, "mkt-01-competitor-watch", "changes", [], date="2026-01-08")
+    mc.save_run(product, "mkt-12-ai-search-citations", "citations", {}, date="2026-01-05")
+    rows = mc.latest_runs(product)
+    assert [(r["skill"], r["name"], r["date"]) for r in rows] == [
+        ("mkt-01-competitor-watch", "changes", "2026-01-08"), ("mkt-12-ai-search-citations", "citations", "2026-01-05")]
+    assert len(mc.latest_runs(product, "mkt-12-ai-search-citations")) == 1

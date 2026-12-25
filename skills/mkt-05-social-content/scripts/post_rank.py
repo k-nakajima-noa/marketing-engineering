@@ -9,25 +9,28 @@ appears twice (same platform and post_id) is counted once.
     "tags": ["format:carousel", "hook:question", "topic:pricing"]}]
   Missing metrics count as 0.
 
-Tags (--tags): the tags Claude assigned (the judgement part), as {"<post_id>": ["format:...", ...]}.
+Tags (--tags): the tags Claude assigned (the judgement part), as
+{"<platform>:<post_id>": ["format:...", ...]} (the platform keeps equal IDs on two platforms apart).
 They are added to the tags already on each post; this script only counts.
 
 Engagement rate = (likes + comments + shares + saves) / views, or / followers when views are
 unknown. Saves and shares are also reported per view, because they signal intent better than likes.
+Rates per view and rates per follower are not comparable, and platforms count views differently,
+so posts, tags and medians are grouped by platform and by what the rate is divided by; nothing is
+ranked across groups.
 
 Output: data/mkt-05-social-content/<date>/<name>.json (name: --name, default "ranking")
 
 --min-views skips posts with fewer views (posts without view counts use followers instead).
 Posts with neither views nor followers are skipped.
 
-Usage: python3 post_rank.py --data-repo PATH --product SLUG --input latest:genre_youtube posts.json [--tags tags.json] \
+Usage: python3 post_rank.py --data-repo PATH --product SLUG --input latest:genre_youtube posts.json --tags tags.json \
            [--name ranking] [--min-views 0]
 """
 
 from __future__ import annotations
 
 import argparse
-import re
 import statistics
 import sys
 from pathlib import Path
@@ -82,29 +85,37 @@ def score(posts: object, min_views: int = 0) -> dict:
                 "save_share_per_view": (m["saves"] + m["shares"]) / m["views"] if m["views"] else None,
             }
         )
-    rows.sort(key=lambda r: (r["engagement_rate"] is None, -(r["engagement_rate"] or 0)))
-    by_tag: dict[str, list[dict]] = {}
+    rows.sort(key=lambda r: (r["platform"], r["rate_basis"] or "", r["engagement_rate"] is None, -(r["engagement_rate"] or 0)))
+    by_tag: dict[tuple[str, str, str], list[dict]] = {}
+    groups: dict[tuple[str, str], list[dict]] = {}
     for r in rows:
-        for t in r["tags"]:
-            by_tag.setdefault(t, []).append(r)
+        g = (r["platform"], r["rate_basis"] or "")
+        groups.setdefault(g, []).append(r)
+        for tag in r["tags"]:
+            by_tag.setdefault((*g, tag), []).append(r)
     tags: list[dict[str, Any]] = []
-    for t, rs in by_tag.items():
+    for (platform, basis, tag), rs in by_tag.items():
         rates = [r["engagement_rate"] for r in rs if r["engagement_rate"] is not None]
         ss = [r["save_share_per_view"] for r in rs if r["save_share_per_view"] is not None]
         tags.append(
             {
-                "tag": t,
+                "platform": platform,
+                "rate_basis": basis,
+                "tag": tag,
                 "posts": len(rs),
                 "median_engagement_rate": statistics.median(rates) if rates else None,
                 "median_save_share_per_view": statistics.median(ss) if ss else None,
             }
         )
-    tags.sort(key=lambda x: (x["median_engagement_rate"] is None, -(x["median_engagement_rate"] or 0), -x["posts"]))
-    overall = [r["engagement_rate"] for r in rows if r["engagement_rate"] is not None]
+    tags.sort(key=lambda x: (x["platform"], x["rate_basis"], x["median_engagement_rate"] is None, -(x["median_engagement_rate"] or 0), -x["posts"]))
+    medians = []
+    for (platform, basis), rs in sorted(groups.items()):
+        rates = [r["engagement_rate"] for r in rs if r["engagement_rate"] is not None]
+        medians.append({"platform": platform, "rate_basis": basis, "posts": len(rs), "median_engagement_rate": statistics.median(rates) if rates else None})
     return {
         "posts": rows,
         "tags": tags,
-        "median_engagement_rate": statistics.median(overall) if overall else None,
+        "groups": medians,
         "skipped_low_views": skipped,
     }
 
@@ -112,7 +123,7 @@ def score(posts: object, min_views: int = 0) -> dict:
 def combine(sources: list[object], tags: object | None) -> list[dict]:
     """One list of posts with Claude's tags added. Each post is kept once (platform + post_id)."""
     if tags is not None and not (isinstance(tags, dict) and all(isinstance(v, list) and all(isinstance(t, str) for t in v) for v in tags.values())):
-        raise mc.MktError('--tags must be an object like {"<post_id>": ["format:carousel", "hook:question"]}')
+        raise mc.MktError('--tags must be an object like {"<platform>:<post_id>": ["format:carousel", "hook:question"]}')
     posts: list[dict] = []
     seen: set[tuple] = set()
     for i, items in enumerate(sources):
@@ -125,10 +136,10 @@ def combine(sources: list[object], tags: object | None) -> list[dict]:
             if key in seen:
                 continue
             seen.add(key)
-            extra = (tags or {}).get(str(p["post_id"]), [])
+            extra = (tags or {}).get(f"{key[0]}:{key[1]}", [])
             posts.append({**p, "tags": list(dict.fromkeys([*(p.get("tags") or []), *extra]))})
     if tags:
-        unknown = set(tags) - {k[1] for k in seen}
+        unknown = set(tags) - {f"{k[0]}:{k[1]}" for k in seen}
         if unknown:
             raise mc.MktError(f"--tags has post IDs that are not in the input: {', '.join(sorted(unknown)[:10])}")
     return posts
@@ -138,8 +149,6 @@ def run(data_repo: str, product: str, inputs: list[str], name: str, min_views: i
     pdir = mc.require_product(data_repo, product)
     if not inputs:
         raise mc.MktError("Give at least one --input")
-    if not re.fullmatch(r"[a-z0-9_-]+", name):
-        raise mc.MktError("--name may contain lowercase letters, digits, _ and -")
     if "latest" in inputs:
         raise mc.MktError("Name the saved file to read: --input latest:<name> (e.g. latest:genre_youtube)")
     sources = [mc.resolve_input(v, pdir, SKILL, "")[1] for v in inputs]
@@ -154,13 +163,16 @@ def _pct(v: float | None) -> str:
 
 
 def summarize(result: dict) -> str:
-    lines = [f"Median engagement rate: {_pct(result['median_engagement_rate'])} ({len(result['posts'])} posts)"]
-    lines.append("Top posts:")
-    for r in result["posts"][:10]:
-        lines.append(f"- {_pct(r['engagement_rate'])} ({r['rate_basis']}) {r['account']} {r['url'] or r['post_id']}: {r['text'][:50]}")
-    lines.append("Tags (median engagement, posts):")
-    for t in result["tags"][:15]:
-        lines.append(f"- {t['tag']}: {_pct(t['median_engagement_rate'])}, {t['posts']}")
+    lines = []
+    for g in result["groups"]:
+        per = "per view" if g["rate_basis"] == "views" else "per follower"
+        lines.append(f"[{g['platform'] or '-'}, engagement {per}] median {_pct(g['median_engagement_rate'])} ({g['posts']} posts)")
+        for r in [r for r in result["posts"] if (r["platform"], r["rate_basis"] or "") == (g["platform"], g["rate_basis"])][:5]:
+            lines.append(f"  - {_pct(r['engagement_rate'])} {r['account']} {r['url'] or r['post_id']}: {r['text'][:50]}")
+        tags = [t for t in result["tags"] if (t["platform"], t["rate_basis"]) == (g["platform"], g["rate_basis"])][:10]
+        if tags:
+            lines.append("  tags (median engagement / median saves+shares per view / posts):")
+            lines += [f"  - {t['tag']}: {_pct(t['median_engagement_rate'])} / {_pct(t['median_save_share_per_view'])} / {t['posts']}" for t in tags]
     return "\n".join(lines)
 
 
@@ -168,7 +180,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", nargs="+", required=True, help="Post files and/or latest:<name>")
+    ap.add_argument("--input", nargs="+", action="extend", required=True, help="Post files and/or latest:<name> (may be repeated)")
     ap.add_argument("--tags", help="Tags assigned by Claude: {\"<post_id>\": [tags]}")
     ap.add_argument("--name", default="ranking")
     ap.add_argument("--min-views", type=int, default=0)

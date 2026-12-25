@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: measures-citations-with-script
-expected_outcome: |
-  Claude runs citation_stats.py and reports the mention and citation rates for Demo and Acme and the most cited domains.
-context:
-  scaffold_script: place-files.sh

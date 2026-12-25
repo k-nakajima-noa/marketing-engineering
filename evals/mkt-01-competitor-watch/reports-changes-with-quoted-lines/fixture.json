@@ -1,0 +1,30 @@
+{
+  "config": {
+    "competitors": [
+      {
+        "name": "Acme",
+        "urls": {
+          "pricing": "https://acme.example/pricing"
+        },
+        "aliases": []
+      }
+    ]
+  },
+  "runs": [
+    {
+      "skill": "mkt-01-competitor-watch",
+      "name": "snapshots",
+      "date": "2026-01-01",
+      "data": [
+        {
+          "competitor": "Acme",
+          "page": "pricing",
+          "url": "https://acme.example/pricing",
+          "read_with": "user_copy",
+          "error": null,
+          "text": "Plans\nStarter 1,000 JPY/month\nTeam 3,000 JPY/month"
+        }
+      ]
+    }
+  ]
+}

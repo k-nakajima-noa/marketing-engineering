@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: rules-out-other-causes-first
-expected_outcome: |
-  Claude runs rank_drop.py (default periods), uses its site-wide, year-ago and page-status facts to rule out other causes before blaming content, and says which causes it checked; without Search Console access it says so.
-context:
-  scaffold_script: place-files.sh

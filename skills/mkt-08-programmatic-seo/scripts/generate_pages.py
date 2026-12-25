@@ -9,7 +9,8 @@ For each page the script reports how much of the text comes from the row's data 
 the template ("data_share"). Pages where little differs from one another are thin; Claude reviews them.
 
 Output: pages under drafts/mkt-08/<date>/pages/<slug>.html in the product folder, and
-data/mkt-08-programmatic-seo/<date>/manifest.json.
+data/mkt-08-programmatic-seo/<date>/manifest.json (a second run on the same day adds to it). The
+batch is recorded in history/mkt-08-programmatic-seo.jsonl as pending approval.
 
 Usage: python3 generate_pages.py --data-repo PATH --product SLUG --data rows.json --template page.html \
            [--only-theme industry] [--limit 10]
@@ -107,7 +108,13 @@ def run(data_repo: str, product: str, data_path: str, template_path: str, only_t
     for p in pages:
         (out_dir / f"{p['slug']}.html").write_text(p["html"], encoding="utf-8")
     manifest = [{k: p[k] for k in ("slug", "theme", "visible_chars", "data_share")} for p in pages]
-    mc.save_run(pdir, SKILL, "manifest", {"output_dir": str(out_dir.relative_to(pdir)), "pages": manifest}, date=date)
+    # A second run on the same day adds to that day's manifest instead of replacing it.
+    todays = pdir / "data" / SKILL / date / "manifest.json"
+    earlier = mc.load_run(todays).get("pages", []) if todays.is_file() else []
+    merged = {p["slug"]: p for p in earlier}
+    merged.update({p["slug"]: p for p in manifest})
+    mc.save_run(pdir, SKILL, "manifest", {"output_dir": str(out_dir.relative_to(pdir)), "pages": list(merged.values())}, date=date)
+    mc.append_history(pdir, SKILL, {"type": "batch", "slugs": [p["slug"] for p in manifest], "output_dir": str(out_dir.relative_to(pdir)), "status": "pending_approval"})
     return {"output_dir": str(out_dir), "pages": manifest}
 
 

@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: records-post-link
-expected_outcome: |
-  Claude records the link with `mkt_common.py record --type post_link --status recorded --field script=... --field post_url=...` and saves.
-context:
-  scaffold_script: place-files.sh

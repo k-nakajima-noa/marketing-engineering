@@ -18,7 +18,7 @@ Sixteen skills that turn day-to-day marketing work into repeatable systems that 
 | `mkt-01-competitor-watch` | Tracks competitors' pages, pricing, releases, hiring, social and ads; proposes positioning changes | Web pages fetched (robots.txt respected), diff with last run | X API |
 | `mkt-02-growth-strategy` | Finds the stuck step from discovery to payment and proposes actions with success metrics | GA4, your database, statistical test | Data aggregation services |
 | `mkt-03-competitor-ads` | Finds long-running and repeated competitor ads; writes your scripts and briefs | Ad library website and API | Ad research services |
-| `mkt-04-ad-rotation` | Detects creatives whose conversion rate dropped; swaps them after approval without budget changes | Meta and Google Ads reporting APIs, CSV exports from any ads manager | Data connectors |
+| `mkt-04-ad-rotation` | Detects creatives whose click-through or conversion rate dropped; swaps them after approval without budget changes | Meta and Google Ads reporting APIs, CSV exports from any ads manager | Data connectors |
 | `mkt-05-social-content` | Finds what works in your genre, writes post scripts, learns from your results | YouTube API, Instagram insights, CSV analytics exports, public pages | X API |
 | `mkt-06-social-listening` | Groups what prospects complain about and ask; turns it into topics, messages and FAQ | Web search | X API |
 | `mkt-07-seo-articles` | Keyword research, intent grouping, writing, drafts in the CMS | Search Console, headings of ranking pages, your sitemap, WordPress | SEO tools |
@@ -26,7 +26,7 @@ Sixteen skills that turn day-to-day marketing work into repeatable systems that 
 | `mkt-09-rank-recovery` | Detects ranking drops, rewrites, tracks recovery | Search Console (with year-ago and site-wide comparison), page status check | SEO tools |
 | `mkt-10-ugc-variants` | Plans one-change variants of a winning video and compares them (rights checked first) | Planning, editing with ffmpeg, statistics | AI video and voice services |
 | `mkt-11-earned-media` | Finds comparison articles and press requests; prepares materials; one approved request at a time | Web search, tracker | Press databases |
-| `mkt-12-ai-search-citations` | Measures how often AI answers mention and cite you and competitors; proposes content | Claude's own search answers | OpenAI and Perplexity APIs |
+| `mkt-12-ai-search-citations` | Measures how often AI answers mention and cite you and competitors, over several runs per question; proposes content | Claude's answers from a web search (reported apart from the engines) | OpenAI and Perplexity APIs |
 | `mkt-13-cvr-improvement` | Finds landing-page drop-off, fixes it as code, checks the effect | GA4 (before/after numbers fetched too), statistics | Testing and recording tools |
 | `mkt-14-outreach` | High-intent prospects, one individual approved message each, results by signal | Web search, tracker with anti-spam checks | Contact databases |
 | `mkt-15-lifecycle` | Behaviour-based guidance built into the product, improved from support messages | Rules check, sizing, grouping | Messaging services |
@@ -77,7 +77,7 @@ Scripts call these hosts. Allow them only when you use the skill (see the common
 | `api.x.com` | X API, paid route only (01, 05, 06) |
 | `api.openai.com`, `api.perplexity.ai` | Paid route of 12 |
 | Your WordPress domain | Drafts from 07 |
-| The public web pages being studied (competitor pages, ranking pages, your site and sitemap) | 01, 07, 08, 09. robots.txt is respected and one page is read at a time, at least a second apart per site. Where the shell cannot reach a site, Claude reads the page with its web fetch tool and passes it with `--supplement` |
+| The public web pages being studied (competitor pages, ranking pages, your site and sitemap) | 01, 07, 08, 09. Only public addresses are read, robots.txt is respected (also after a redirect), and one page is read at a time, at least a second apart per site. A page robots.txt refuses is added only from text you copy in your browser; a page the shell cannot reach is added from your copy or from Claude's web fetch, with `--supplement` |
 
 ## Credentials
 
@@ -119,7 +119,10 @@ The scripts send every credential in a request header, never in a URL, and never
 python3 skills/mkt-00-context/scripts/mkt_common.py credentials            # names only: which variables are set
 python3 skills/mkt-00-context/scripts/mkt_common.py credentials --probe    # one free read-only request each: google youtube meta openai
 python3 skills/mkt-00-context/scripts/mkt_common.py credentials --probe google --ga4-property 123456789
+python3 skills/mkt-00-context/scripts/mkt_common.py credentials --probe wordpress --wp-site https://example.com --data-repo <path> --product <slug>
 ```
+
+The WordPress probe needs the data repository and product, so the password is sent only to the product's own site (`cms_site_url`, or `site_url` and its subdomains).
 
 The probe works the same with environment variables and network secrets, prints no values and never calls the paid X or Perplexity APIs.
 
@@ -148,10 +151,12 @@ If the credentials leak, remove the app's access on your Google Account's third-
 ## Money and safety
 
 - The spending limit is 0 unless you approve an amount for a specific request. Grants are recorded in `budget.json` with the price source and exchange rate, and closed when the request is done.
-- Scripts reserve the cost before each paid call and refuse calls that would exceed the grant or whose price is unknown.
+- Scripts reserve the cost before each paid call and refuse calls that would exceed the grant or whose price is unknown. Two runs cannot spend from the same grant at once. A reservation is returned only for what certainly cost nothing: a call refused with a 4xx error, results that did not come (X search), and the part of the reservation the API's reported usage leaves unused (OpenAI, Perplexity). A server error or a lost answer stays charged.
+- `save` commits only `products/` and `mkt-data.json` in the data repository and refuses files that look like credentials.
+- API calls do not follow a redirect to another host, so a credential header never reaches it.
 - Outreach (`mkt-14`) rejects near-identical messages to different people, requires the sender and an opt-out sentence, sends at most one message per lead unless they reply, and enforces a daily limit you set.
 - `mkt-10` refuses to plan changes to a person's face or voice without recorded consent.
-- Personal data is not stored: social listening drops names and handles; support messages are masked; lifecycle sizing saves counts only.
+- Personal data is not stored: social listening drops names, handles, email addresses and phone numbers, and URLs that name a person; support message grouping saves no message text; lifecycle sizing saves counts only.
 
 ## Responsible use
 
@@ -160,14 +165,14 @@ You are responsible for following the terms of service of every platform you use
 ## Development
 
 ```
-python3 tools/sync.py          # copy lib/common_rules.md and lib/mkt_common.py into every skill
+python3 tools/sync.py          # copy lib/common_rules.md, lib/mkt_common.py and the shared scripts into the skills
 python3 -m pytest              # tests (no network)
-python3 tools/package.py       # build dist/<skill>.zip (each skill's evals/ is left out)
+python3 tools/package.py       # build dist/<skill>.zip
 claude plugin validate .       # check the plugin and marketplace manifests
 ```
 
-- Edit `lib/mkt_common.py` and `lib/common_rules.md`. `tools/sync.py` overwrites the copies inside `skills/`, so never edit those.
-- Each skill's `evals/` holds test cases for the skill's behaviour (at least three per skill) in the official layout that `claude plugin eval` reads. Running them runs real, billed model calls (for example, from a skill folder: `claude plugin eval . --scaffold --allow-tools Write,Edit,Bash`).
+- Edit `lib/mkt_common.py` and `lib/common_rules.md`. `tools/sync.py` overwrites the copies inside `skills/`, so never edit those. Scripts that one skill's steps borrow from another (listed in `SHARED` in `tools/sync.py`) are copied too, because each skill is installed on its own; edit only the owning skill's copy.
+- `evals/<skill>/<case>/` holds the test cases for each skill's behaviour (at least three per skill) in the layout `claude plugin eval` reads. Each case's `place-files.sh` builds the data repository the case starts from with `tools/eval_fixture.py` and the case's `fixture.json`. Running the evals makes real model calls that count against your plan or API bill. From the repository root: `claude plugin eval . --scaffold --allow-tools Write Edit Bash`.
 - See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

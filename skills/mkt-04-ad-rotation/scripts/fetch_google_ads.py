@@ -1,6 +1,8 @@
 """Fetch ad-level results for two periods from the Google Ads API (free API; ads cost money, reading does not).
 
 Google Ads can report fractional conversions; they are rounded down to whole numbers for the test.
+They are not cut down to the number of clicks; fatigue.py leaves an ad with more conversions than
+clicks out of the conversion-rate test and says why.
 
 Needs: Google OAuth credentials with the adwords scope (GOOGLE_REFRESH_TOKEN + GOOGLE_CLIENT_ID +
 GOOGLE_CLIENT_SECRET, or GOOGLE_ACCESS_TOKEN), a developer token (GOOGLE_ADS_DEVELOPER_TOKEN, or a
@@ -86,7 +88,7 @@ def _report(api_version: str, customer: str, start: str, end: str, http) -> dict
             break
         body = {**body, "pageToken": token}
     for v in out.values():
-        v["conversions"] = min(int(v["conversions"]), v["clicks"]) if v["clicks"] else int(v["conversions"])
+        v["conversions"] = int(v["conversions"])
     return out
 
 
@@ -116,33 +118,21 @@ def fetch(api_version: str, customer: str, baseline: str, recent: str, http=mc.h
     return {"baseline_label": f"{b0}..{b1}", "recent_label": f"{r0}..{r1}", "source": "google_ads", "ads": ads}
 
 
-# The rule in SKILL.md: the last 14 full days against the 28 days before them (long enough to
-# collect conversions, short enough to react). Yesterday is the last full day.
-RECENT_DAYS = 14
-BASELINE_DAYS = 28
-
-
-def periods(baseline: str | None, recent: str | None) -> tuple[str, str]:
-    if bool(baseline) != bool(recent):
-        raise mc.MktError("Give both --baseline and --recent, or neither for the default periods")
-    if recent and baseline:
-        return baseline, recent
-    recent = mc.trailing_range(RECENT_DAYS, 1)
-    return mc.preceding_range(recent, BASELINE_DAYS), recent
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
     ap.add_argument("--api-version", required=True)
-    ap.add_argument("--customer-id", required=True)
+    ap.add_argument("--customer-id", help="Default: ad_accounts.google_ads in config.json")
     ap.add_argument("--baseline", help="YYYY-MM-DD:YYYY-MM-DD (default: the 28 days before --recent)")
     ap.add_argument("--recent", help="YYYY-MM-DD:YYYY-MM-DD (default: the last 14 full days)")
     args = ap.parse_args()
     try:
         pdir = mc.require_product(args.data_repo, args.product)
-        data = fetch(args.api_version, args.customer_id, *periods(args.baseline, args.recent))
+        account = args.customer_id or (mc.load_config(pdir).get("ad_accounts") or {}).get("google_ads")
+        if not account:
+            raise mc.MktError("Give --customer-id or set ad_accounts.google_ads in config.json (mkt_common.py config set)")
+        data = fetch(args.api_version, account, *mc.ad_periods(args.baseline, args.recent))
         path = mc.save_run(pdir, SKILL, "ads", data)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)

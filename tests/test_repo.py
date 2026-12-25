@@ -1,6 +1,7 @@
 """Repository-level checks: skills are self-contained, documented and in sync."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -38,20 +39,39 @@ def test_skill_md(skill):
 
 @pytest.mark.parametrize("skill", SKILLS, ids=lambda p: p.name)
 def test_eval_cases(skill):
-    """At least three test cases per skill, in the layout `claude plugin eval` reads."""
-    cases = sorted(p for p in (skill / "evals").iterdir() if p.is_dir())
+    """At least three test cases per skill in the plugin's eval directory (evals/<skill>/<case>/),
+    each with a grader that the skill fired, at least one more grader, and a scaffold that builds
+    the data repository the case starts from."""
+    cases = sorted(p for p in (ROOT / "evals" / skill.name).iterdir() if p.is_dir())
     assert len(cases) >= 3
     for case in cases:
         assert re.fullmatch(r"[a-z][a-z0-9-]*", case.name) and case.name not in {"results", "mocks", "files", "node_modules"}
         prompt = (case / "prompt.md").read_text(encoding="utf-8")
         assert prompt.startswith("---\n") and prompt.count("---") >= 2
+        assert "allowed_tools: [Read, Glob, Grep, Skill]" in prompt  # write tools are granted with --allow-tools
         yaml = (case / "case.yaml").read_text(encoding="utf-8")
         assert yaml.startswith('schema_version: "1.1"\n') and f"name: {case.name}\n" in yaml and "expected_outcome: |" in yaml
+        assert "scaffold_script: place-files.sh" in yaml and (case / "place-files.sh").is_file() and (case / "fixture.json").is_file()
         graders = sorted((case / "graders").glob("*.md"))
-        assert graders and all(g.read_text(encoding="utf-8").startswith("---\ntype: llm\n") for g in graders)
-        if (case / "files").is_dir():
-            assert "scaffold_script: place-files.sh" in yaml and (case / "place-files.sh").is_file()
-            assert "Input files:" in prompt
+        assert len(graders) >= 2
+        fired = graders[0].read_text(encoding="utf-8")
+        assert "type: tool_used\ntool: Skill\n" in fired and skill.name in fired
+        assert not (skill / "evals").exists()  # cases live only in the plugin's eval directory
+
+
+@pytest.mark.parametrize("case", sorted((ROOT / "evals").glob("mkt-*/*/")), ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_eval_scaffold_builds_the_data_repo(case, tmp_path):
+    """Each case's scaffold runs in an empty folder and leaves a data repository that `save` can push."""
+    r = subprocess.run(["bash", str(case / "place-files.sh")], cwd=tmp_path, capture_output=True, text=True,
+                       env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    spec = json.loads((case / "fixture.json").read_text(encoding="utf-8"))
+    if spec.get("data_repo") is False:
+        assert not (tmp_path / "data").exists()
+        return
+    assert (tmp_path / "data" / "mkt-data.json").is_file()
+    status = subprocess.run(["git", "-C", str(tmp_path / "data"), "status", "--porcelain", "--branch"], capture_output=True, text=True).stdout
+    assert "[ahead" not in status and status.startswith("## main...origin/main")
 
 
 def test_sync_check():
@@ -95,7 +115,7 @@ def test_end_to_end_cli(tmp_path):
 
 def test_no_data_or_secrets_in_repo():
     tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True).stdout.split()
-    fixtures = [f for f in tracked if "/evals/" in f and "/files/" in f]  # synthetic data for the test cases
+    fixtures = [f for f in tracked if f.startswith("evals/") and "/files/" in f]  # synthetic input files of the eval cases
     assert not [f for f in tracked if f not in fixtures and (f.startswith("products/") or f.endswith("mkt-data.json") or f.endswith(".env"))]
 
 

@@ -61,6 +61,38 @@ class UnknownPrice(MktError):
     """A paid call whose unit price or price source is unknown. It is never made."""
 
 
+class RobotsDisallowed(MktError):
+    """robots.txt does not allow the page (or answered with a server error, which RFC 9309 treats
+    as disallowing the whole site). Such a page is read only from text the user copies themselves."""
+
+
+class HttpStatusError(MktError):
+    """The service answered with an HTTP error status (kept in .status)."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class OutcomeUnknown(MktError):
+    """The request was sent but no answer came back (a timeout or a dropped connection), so the
+    service may have done the work and charged for it. A paid call that ends this way stays charged."""
+
+
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only to the same scheme and host, so headers such as Authorization
+    (which urllib keeps on a redirect) never reach another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (old.scheme, old.netloc.lower()) != (new.scheme, new.netloc.lower()):
+            raise MktError(f"{old.netloc} redirected to another host ({new.scheme}://{new.netloc}); the request was not repeated there")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_API_OPENER = urllib.request.build_opener(_SameHostRedirect)
+
+
 # ---------------------------------------------------------------------------
 # Time and JSON
 # ---------------------------------------------------------------------------
@@ -129,9 +161,15 @@ def read_input(path: Path | str) -> Any:
         raise MktError(f"Input file is not valid JSON: {p} ({e})") from e
 
 
-def read_csv_rows(path: Path | str) -> list[dict[str, str]]:
-    """Rows of a CSV export as dictionaries keyed by the header. Reads UTF-8 (with or without BOM)
-    and, failing that, Shift_JIS (cp932), the encoding of many Japanese exports."""
+def read_csv_rows(path: Path | str, header_has: Sequence[str] = ()) -> list[dict[str, str]]:
+    """Rows of a CSV or TSV export as dictionaries keyed by the header.
+
+    - Encoding: UTF-8 (with or without BOM), UTF-16 with a BOM (the "Excel CSV" of Google's ad
+      tools), then Shift_JIS (cp932), the encoding of many Japanese exports.
+    - Delimiter: a tab if the header line has tabs and no commas outside quotes, otherwise a comma.
+    - Report title lines above the header (for example a report name and a date range) are skipped:
+      the header is the first line that has every column named in `header_has`.
+    """
     import csv
     import io
 
@@ -139,31 +177,74 @@ def read_csv_rows(path: Path | str) -> list[dict[str, str]]:
     if not p.is_file():
         raise MktError(f"CSV file not found: {p}")
     raw = p.read_bytes()
-    for enc in ("utf-8-sig", "cp932"):
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings: tuple[str, ...] = ("utf-16",)
+    else:
+        encodings = ("utf-8-sig", "cp932")
+    for enc in encodings:
         try:
             text = raw.decode(enc)
             break
         except UnicodeDecodeError:
             continue
     else:
-        raise MktError(f"{p} is neither UTF-8 nor Shift_JIS; export it again as UTF-8 CSV")
-    rows = list(csv.DictReader(io.StringIO(text)))
+        raise MktError(f"{p} is not UTF-8, UTF-16 or Shift_JIS; export it again as UTF-8 CSV")
+    lines = text.splitlines()
+    start = 0
+    if header_has:
+        wanted = [c.strip() for c in header_has if c]
+        for i, line in enumerate(lines):
+            delim = "\t" if "\t" in line else ","
+            cells = [c.strip() for c in next(csv.reader([line], delimiter=delim), [])]
+            if all(w in cells for w in wanted):
+                start = i
+                break
+        else:
+            raise MktError(f"No header line in {p} has the columns: {', '.join(wanted)}")
+    body = "\n".join(lines[start:])
+    delim = "\t" if "\t" in (lines[start] if lines else "") else ","
+    rows = list(csv.DictReader(io.StringIO(body), delimiter=delim))
     if not rows:
         raise MktError(f"{p} has no data rows")
-    return [{(k or "").strip(): (v or "").strip() for k, v in r.items()} for r in rows]
+    return [{(k or "").strip(): (v or "").strip() if isinstance(v, str) else "" for k, v in r.items()} for r in rows]
 
 
-def parse_number(text: Any, label: str) -> float:
-    """A number as exports write it: "1,234", "¥1,234", "$12.50", "12.3%" (-> 12.3), "" (-> 0)."""
-    if isinstance(text, (int, float)) and not isinstance(text, bool):
-        return float(text)
-    s = re.sub(r"[,\s¥$€£%]", "", str(text or ""))
-    if s in ("", "-", "--"):
-        return 0.0
-    try:
-        return float(s)
-    except ValueError as e:
-        raise MktError(f"{label} is not a number: {text}") from e
+def parse_number(text: Any, label: str, decimal: str | None = None) -> float:
+    """A number as exports write it: "1,234", "¥1,234", "$12.50", "12.3%" (-> 12.3), "" (-> 0),
+    full-width digits, and a decimal comma ("12,50" -> 12.5, "1.234,5" -> 1234.5).
+
+    Rules for separators: with both "." and ",", the one that comes last is the decimal point.
+    With commas only, "1,234" and "1,234,567" (groups of three) are thousands; a single comma
+    followed by one or two digits is a decimal comma; anything else is refused as ambiguous.
+    With `decimal` ("." or ",") the export's decimal mark is known and the other mark is a
+    thousands separator. Values that are not finite (NaN, infinity) are refused.
+    """
+    if isinstance(text, bool):
+        raise MktError(f"{label} is not a number: {text}")
+    if isinstance(text, (int, float)):
+        value = float(text)
+    else:
+        s = unicodedata.normalize("NFKC", str(text or ""))
+        s = re.sub(r"[\s¥$€£%]", "", s)
+        if s in ("", "-", "--"):
+            return 0.0
+        if decimal in (".", ","):
+            s = s.replace("." if decimal == "," else ",", "").replace(",", ".")
+        elif "," in s and "." in s:
+            s = s.replace(",", "") if s.rfind(".") > s.rfind(",") else s.replace(".", "").replace(",", ".")
+        elif "," in s:
+            if re.fullmatch(r"-?\d{1,3}(,\d{3})+", s):
+                s = s.replace(",", "")
+            elif re.fullmatch(r"-?\d+,\d{1,2}", s):
+                s = s.replace(",", ".")
+            else:
+                raise MktError(f"{label} has commas that are neither thousands nor a decimal comma: {text}")
+        if not re.fullmatch(r"-?(\d+\.?\d*|\.\d+)", s):
+            raise MktError(f"{label} is not a number: {text}")
+        value = float(s)
+    if not math.isfinite(value):
+        raise MktError(f"{label} is not a finite number: {text}")
+    return value
 
 
 def csv_column(row: dict[str, str], column: str, label: str) -> str:
@@ -172,11 +253,36 @@ def csv_column(row: dict[str, str], column: str, label: str) -> str:
     return row[column]
 
 
+DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[T ].*)?")
+
+
 def parse_date(value: Any, label: str) -> dt.date:
+    """A date written as YYYY-MM-DD, optionally followed by a time ("2026-01-02T10:00:00Z")."""
+    m = DATE_RE.fullmatch(str(value).strip()) if isinstance(value, (str, dt.date)) else None
     try:
-        return dt.date.fromisoformat(str(value)[:10])
-    except (TypeError, ValueError) as e:
+        if not m:
+            raise ValueError
+        return dt.date.fromisoformat(m.group(1))
+    except ValueError as e:
         raise MktError(f"{label} is not a valid date (YYYY-MM-DD): {value}") from e
+
+
+def parse_export_date(value: str, label: str, fmt: str | None = None) -> dt.date:
+    """A date from an export. With `fmt` (strptime format, e.g. "%b %d, %Y") that format is used.
+    Without it: YYYY-MM-DD or YYYY/M/D, optionally followed by a time."""
+    text = unicodedata.normalize("NFKC", str(value or "")).strip()
+    if fmt:
+        try:
+            return dt.datetime.strptime(text, fmt).date()
+        except ValueError as e:
+            raise MktError(f"{label} does not match the date format {fmt}: {value}") from e
+    m = re.fullmatch(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ].*)?", text)
+    if not m:
+        raise MktError(f"{label} is not a date like YYYY-MM-DD or YYYY/M/D: {value}. Give the export's format with --date-format")
+    try:
+        return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError as e:
+        raise MktError(f"{label} is not a valid date: {value}") from e
 
 
 def parse_range(text: str) -> tuple[str, str]:
@@ -245,8 +351,28 @@ def month_range(months_ago: int, *, today: str | None = None) -> str:
     return f"{first.isoformat()}:{(nxt - dt.timedelta(days=1)).isoformat()}"
 
 
-# Search Console data arrives with a delay of a few days, GA4 within about a day.
-GSC_DELAY_DAYS = 3
+# Ads (mkt-04): the last 14 full days against the 28 days before them (long enough to collect
+# conversions, short enough to react). Yesterday is the last full day.
+AD_RECENT_DAYS = 14
+AD_BASELINE_DAYS = 28
+
+
+def ad_periods(baseline: str | None, recent: str | None, *, today: str | None = None) -> tuple[str, str]:
+    """The baseline and recent periods for ad fatigue: the given ones, or the default rule."""
+    if bool(baseline) != bool(recent):
+        raise MktError("Give both --baseline and --recent, or neither for the default periods")
+    if recent and baseline:
+        _, b1 = parse_range(baseline)
+        r0, _ = parse_range(recent)
+        if b1 >= r0:
+            raise MktError("The baseline must end before the recent period starts")
+        return baseline, recent
+    recent = trailing_range(AD_RECENT_DAYS, 1, today=today)
+    return preceding_range(recent, AD_BASELINE_DAYS), recent
+
+
+# GA4 data is complete within about a day. (Search Console's delay is read from the data itself:
+# gsc_last_data_date.)
 GA4_DELAY_DAYS = 1
 
 
@@ -327,6 +453,7 @@ def load_config(pdir: Path) -> dict:
 
 def save_run(pdir: Path, skill: str, name: str, data: Any, date: str | None = None) -> Path:
     """Save fetched data or results to data/<skill>/<date>/<name>.json."""
+    _check_skill_and_name(skill, name)
     date = parse_date(date or today_str(), "date").isoformat()
     payload = {
         "schema_version": SCHEMA_VERSION,
@@ -336,6 +463,18 @@ def save_run(pdir: Path, skill: str, name: str, data: Any, date: str | None = No
         "data": data,
     }
     return write_json(pdir / "data" / skill / date / f"{name}.json", payload)
+
+
+SKILL_RE = re.compile(r"^mkt-\d{2}-[a-z0-9-]+$")
+RUN_NAME_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+
+
+def _check_skill_and_name(skill: str, name: str | None) -> None:
+    """Skill and run names become folder and file names, so only safe names are accepted."""
+    if not SKILL_RE.match(skill or ""):
+        raise MktError(f"Not a skill name: {skill}")
+    if name is not None and not RUN_NAME_RE.match(name or ""):
+        raise MktError(f"A run name may contain lowercase letters, digits, _ and - only: {name}")
 
 
 def list_runs(pdir: Path, skill: str, name: str) -> list[Path]:
@@ -362,6 +501,7 @@ def previous_run(pdir: Path, skill: str, name: str, before_date: str | None = No
 
 def append_history(pdir: Path, skill: str, entry: dict) -> Path:
     """Append one decision, change or result to history/<skill>.jsonl."""
+    _check_skill_and_name(skill, None)
     path = pdir / "history" / f"{skill}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {"at": now().isoformat(timespec="seconds"), **entry}
@@ -408,7 +548,7 @@ def resolve_input(value: str | Path | None, pdir: Path, skill: str, default_name
     value = str(value) if value else "latest"
     if value == "latest" or value.startswith("latest:"):
         name = value.split(":", 1)[1] if ":" in value else default_name
-        if not re.fullmatch(r"[a-z0-9_-]+", name):
+        if not RUN_NAME_RE.match(name):
             raise MktError(f"Not a saved run name: {name}")
         path, data = latest_run(pdir, skill, name)
         return str(path), data
@@ -416,7 +556,6 @@ def resolve_input(value: str | Path | None, pdir: Path, skill: str, default_name
 
 
 HISTORY_STATUSES = ("pending_approval", "approved", "rejected", "applied", "sent", "recorded")
-SKILL_RE = re.compile(r"^mkt-\d{2}-[a-z0-9-]+$")
 
 
 def record_history(pdir: Path, skill: str, entry_type: str, status: str, fields: dict) -> dict:
@@ -444,8 +583,50 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
         raise MktError(f"git {args[0]} did not finish within 120 seconds") from e
 
 
+# What the skills write in the data repository. Nothing else is committed.
+DATA_REPO_PATHS = ("products", DATA_REPO_MARKER)
+SECRET_ENV_NAMES = (
+    "GOOGLE_ACCESS_TOKEN", "GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN",
+    "IG_ACCESS_TOKEN", "META_ACCESS_TOKEN", "OPENAI_API_KEY", "PERPLEXITY_API_KEY", "WP_APP_PASSWORD",
+    "X_BEARER_TOKEN", "YOUTUBE_API_KEY",
+)
+SECRET_JSON_KEYS = {"access_token", "refresh_token", "client_secret", "api_key", "private_key", "password", "bearer_token"}
+SECRET_FILE_RE = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)|credentials(\.json)?|client_secret.*\.json)$", re.I)
+PEM_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+ENV_ASSIGN_RE = re.compile(r"\b(" + "|".join(SECRET_ENV_NAMES) + r")\s*[=:]\s*['\"]?[^\s'\"]{16,}")
+
+
+def find_secrets(root: Path, rel_paths: Sequence[str]) -> list[str]:
+    """Files among rel_paths that look like credentials, with the reason. Checked: the file name
+    (.env, keys, credential files), private-key blocks, one of the credential environment variables
+    above assigned a value, and JSON files whose top-level keys are credential names."""
+    found = []
+    for rel in rel_paths:
+        if SECRET_FILE_RE.search(rel):
+            found.append(f"{rel} (file name)")
+            continue
+        path = root / rel
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        if PEM_RE.search(text):
+            found.append(f"{rel} (private key)")
+        elif ENV_ASSIGN_RE.search(text):
+            found.append(f"{rel} (a credential environment variable with a value)")
+        elif rel.endswith(".json"):
+            with contextlib.suppress(json.JSONDecodeError):
+                data = json.loads(text)
+                if isinstance(data, dict) and SECRET_JSON_KEYS & {str(k).lower() for k in data}:
+                    found.append(f"{rel} (credential keys)")
+    return found
+
+
 def save_data_repo(data_repo: Path | str, message: str, push: bool = True) -> str:
-    """Commit every change in the data repository and push it. Returns what happened."""
+    """Commit what the skills wrote (products/ and mkt-data.json) and push it. Returns what happened.
+
+    Files that look like credentials stop the commit before anything is committed. Deleting
+    such a file is allowed, so a file committed by mistake can be removed."""
     root = Path(data_repo)
     require_data_repo(root)
     if not message.strip():
@@ -455,9 +636,20 @@ def save_data_repo(data_repo: Path | str, message: str, push: bool = True) -> st
         raise MktError(f"{root} is not a git repository")
     if Path(inside.stdout.strip()).resolve() != root.resolve():
         raise MktError(f"--data-repo must be the top folder of the repository ({inside.stdout.strip()})")
-    add = _git(root, "add", "-A")
-    if add.returncode != 0:
+    paths = [p for p in DATA_REPO_PATHS if (root / p).exists() or _git(root, "ls-files", "--", p).stdout.strip()]
+    # budget.lock only exists while a run writes budget.json; one left by a killed run must not
+    # reach other clones, where it would block spending until it is ten minutes old
+    add = _git(root, "add", "-A", "--", *paths, ":(exclude,glob)products/*/budget.lock") if paths else None
+    if add is not None and add.returncode != 0:
         raise MktError(f"git add failed: {add.stderr.strip()}")
+    staged = _git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").stdout.split("\0")
+    secrets = find_secrets(root, [p for p in staged if p])
+    if secrets:
+        _git(root, "reset", "-q")
+        raise MktError(
+            "Nothing was committed: these files look like credentials. Move them out of the data repository "
+            "and pass credentials through environment variables: " + "; ".join(secrets)
+        )
     if _git(root, "diff", "--cached", "--quiet").returncode == 0:
         result = "Nothing to commit"
     else:
@@ -466,9 +658,16 @@ def save_data_repo(data_repo: Path | str, message: str, push: bool = True) -> st
             raise MktError(f"git commit failed: {commit.stderr.strip() or commit.stdout.strip()}")
         result = "Committed"
     if push:
-        if not _git(root, "remote").stdout.strip():
+        remotes = _git(root, "remote").stdout.split()
+        if not remotes:
             raise MktError(f"{result}, but the repository has no remote to push to")
-        pushed = _git(root, "push", "-q")
+        has_upstream = _git(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").returncode == 0
+        if has_upstream:
+            pushed = _git(root, "push", "-q")
+        elif len(remotes) == 1:
+            pushed = _git(root, "push", "-q", "-u", remotes[0], "HEAD")
+        else:
+            raise MktError(f"{result}, but the branch has no upstream and there are several remotes ({', '.join(remotes)}); set one with git push -u")
         if pushed.returncode != 0:
             raise MktError(f"{result}, but git push failed: {pushed.stderr.strip()}")
         result += " and pushed"
@@ -493,6 +692,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "brand_terms": [],
     "funnel_stages": [],
     "funnel_ga4_events": {},
+    "ad_accounts": {"meta": "", "google_ads": ""},
     "cms": "",
     "cms_site_url": "",
     "crm": "",
@@ -558,7 +758,19 @@ def _check_config_value(key: str, v: Any) -> str:
         return "" if ok else "an object with name, organization, contact and optout_text"
     if key == "outreach_daily_limit":
         return "" if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else "a whole number of at least 1"
+    if key == "ad_accounts":
+        ok = isinstance(v, dict) and set(v) <= {"meta", "google_ads"} and all(
+            isinstance(x, str) and (x == "" or x.isdigit()) for x in v.values()
+        )
+        return "" if ok else 'an object {"meta": "<ad account ID, digits without act_>", "google_ads": "<customer ID, digits without dashes>"}'
     return "a known key"
+
+
+def _empty_value(v: Any) -> bool:
+    """Unset: an empty text, list or object, None, or an object whose values are all unset."""
+    if v in ("", [], {}, None):
+        return True
+    return isinstance(v, dict) and all(_empty_value(x) for x in v.values())
 
 
 def set_config(pdir: Path, key: str, value: Any) -> dict:
@@ -569,9 +781,52 @@ def set_config(pdir: Path, key: str, value: Any) -> dict:
     if problem:
         raise MktError(f"{key} must be {problem}")
     cfg = load_config(pdir)
+    had = key in cfg and not _empty_value(cfg[key])
     cfg[key] = value
     write_json(pdir / "config.json", cfg)
+    cleared = _empty_value(value)
+    append_history(pdir, "mkt-00-context", {"type": "config_update", "key": key, "change": "cleared" if cleared else ("changed" if had else "set"), "status": "recorded"})
     return cfg
+
+
+def set_context_section(pdir: Path, title: str, text: str) -> list[str]:
+    """Replace the body of one "## <title>" section of context.md (its hint comment is kept) and
+    record the change. Returns the sections still unfilled."""
+    path = pdir / "context.md"
+    body = (text or "").strip()
+    if not body:
+        raise MktError('The section text is empty. Write "Unknown (checked YYYY-MM-DD)" if it is not known')
+    if re.search(r"^## ", body, flags=re.M):
+        raise MktError("The section text must not contain '## ' headings")
+    current = path.read_text(encoding="utf-8")
+    pattern = re.compile(r"(^## " + re.escape(title.strip()) + r"[ \t]*\n)((?:<!--.*?-->\n)?)(.*?)(?=^## |\Z)", flags=re.S | re.M)
+    m = pattern.search(current)
+    if not m:
+        titles = re.findall(r"^## (.+?)\s*$", current, flags=re.M)
+        raise MktError(f"context.md has no section '{title}'. Sections: {', '.join(titles)}")
+    updated = current[: m.start(3)] + body + "\n\n" + current[m.end(3):]
+    path.write_text(updated.rstrip("\n") + "\n", encoding="utf-8")
+    append_history(pdir, "mkt-00-context", {"type": "context_update", "section": title.strip(), "status": "recorded"})
+    return unfilled_sections(updated)
+
+
+def save_draft_file(pdir: Path, skill: str, src: Path | str, name: str | None = None, date: str | None = None) -> Path:
+    """Copy a draft (script, article, brief...) to drafts/<mkt-NN>/<date>/<name> and return its path
+    relative to the product folder. An existing file of the same name is never overwritten."""
+    _check_skill_and_name(skill, None)
+    src = Path(src)
+    if not src.is_file():
+        raise MktError(f"Draft file not found: {src}")
+    name = name or src.name
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", name) or ".." in name:
+        raise MktError(f"A draft name may contain letters, digits, '.', '_' and '-' only: {name}")
+    date = parse_date(date or today_str(), "date").isoformat()
+    dest = pdir / "drafts" / "-".join(skill.split("-")[:2]) / date / name
+    if dest.exists():
+        raise MktError(f"{dest.relative_to(pdir)} already exists; give another --name")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(src.read_bytes())
+    return dest.relative_to(pdir)
 
 
 # ---------------------------------------------------------------------------
@@ -611,7 +866,51 @@ def load_budget(pdir: Path) -> dict:
     if not isinstance(data, dict) or data.get("default_limit", 0) != 0:
         # The default is fixed at 0. If someone changed it, block every paid call.
         raise BudgetExceeded("The default limit in budget.json is not 0. Check the file")
+    grant = data.get("active_grant")
+    if grant is not None:
+        ok = isinstance(grant, dict) and all(
+            _finite(grant.get(k)) for k in ("limit", "spent", "fx_rate")
+        ) and grant["limit"] > 0 and grant["fx_rate"] > 0 and grant["spent"] >= 0
+        if not ok:
+            raise BudgetExceeded("The active grant in budget.json is broken (limit, spent or rate is not a valid number). Check the file")
     return data
+
+
+def _finite(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _new_id() -> str:
+    import secrets
+
+    return now().strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3)
+
+
+@contextlib.contextmanager
+def _budget_lock(pdir: Path, wait_seconds: float = 30):
+    """Hold budget.lock while budget.json is read and written, so two runs at the same time cannot
+    both spend the same remaining amount. A lock older than 10 minutes is treated as left behind."""
+    lock = pdir / "budget.lock"
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            with contextlib.suppress(OSError):
+                if time.time() - lock.stat().st_mtime > 600:
+                    lock.unlink()
+                    continue
+            if time.monotonic() > deadline:
+                raise BudgetExceeded("Another run is using budget.json; try again when it has finished") from None
+            time.sleep(0.2)
+    try:
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            lock.unlink()
 
 
 def _grant_expired(grant: dict, today: str) -> bool:
@@ -628,53 +927,71 @@ def grant_budget(
     expires_at: str | None = None,
 ) -> dict:
     """Activate an amount the user approved. Refuses to replace an active grant."""
-    if limit <= 0:
-        raise MktError("The approved amount must be greater than 0")
-    if fx_rate <= 0:
-        raise MktError("The exchange rate must be greater than 0")
+    if not _finite(limit) or limit <= 0:
+        raise MktError("The approved amount must be a number greater than 0")
+    if not _finite(fx_rate) or fx_rate <= 0:
+        raise MktError("The exchange rate must be a number greater than 0")
     if not request.strip() or not fx_source.strip():
         raise MktError("The request and the exchange-rate source are required")
     if expires_at is not None:
         expires_at = parse_date(expires_at, "expires_at").isoformat()
-    budget = load_budget(pdir)
-    today = today_str()
-    current = budget.get("active_grant")
-    if current and not _grant_expired(current, today):
-        raise MktError("A grant is already active. Close it first with: budget close")
-    grant = {
-        "id": now().strftime("%Y%m%d%H%M%S"),
-        "request": request,
-        "limit": float(limit),
-        "fx_rate": float(fx_rate),
-        "fx_source": fx_source,
-        "granted_at": now().isoformat(timespec="seconds"),
-        "expires_at": expires_at,
-        "spent": 0.0,
-    }
-    budget["active_grant"] = grant
-    budget["ledger"].append(
-        {
-            "type": "grant",
-            "at": grant["granted_at"],
-            **{k: grant[k] for k in ("id", "request", "limit", "fx_rate", "fx_source", "expires_at")},
+        if expires_at < today_str():
+            raise MktError("expires_at is in the past")
+    with _budget_lock(pdir):
+        budget = load_budget(pdir)
+        today = today_str()
+        current = budget.get("active_grant")
+        if current and not _grant_expired(current, today):
+            raise MktError("A grant is already active. Close it first with: budget close")
+        if current:  # an expired grant is closed in the ledger before the new one starts
+            budget["ledger"].append({"type": "close", "at": now().isoformat(timespec="seconds"), "id": current["id"], "spent": round(current["spent"], 4), "reason": "expired"})
+        grant = {
+            "id": _new_id(),
+            "request": request,
+            "limit": float(limit),
+            "fx_rate": float(fx_rate),
+            "fx_source": fx_source,
+            "granted_at": now().isoformat(timespec="seconds"),
+            "expires_at": expires_at,
+            "spent": 0.0,
         }
-    )
-    write_json(pdir / "budget.json", budget)
+        budget["active_grant"] = grant
+        budget["ledger"].append(
+            {
+                "type": "grant",
+                "at": grant["granted_at"],
+                **{k: grant[k] for k in ("id", "request", "limit", "fx_rate", "fx_source", "expires_at")},
+            }
+        )
+        write_json(pdir / "budget.json", budget)
     return grant
 
 
 def close_budget(pdir: Path) -> dict | None:
     """Close the active grant (the limit goes back to 0). Returns the closed grant."""
-    budget = load_budget(pdir)
-    grant = budget.get("active_grant")
-    if grant is None:
-        return None
-    budget["ledger"].append(
-        {"type": "close", "at": now().isoformat(timespec="seconds"), "id": grant["id"], "spent": round(grant["spent"], 4)}
-    )
-    budget["active_grant"] = None
-    write_json(pdir / "budget.json", budget)
+    with _budget_lock(pdir):
+        budget = load_budget(pdir)
+        grant = budget.get("active_grant")
+        if grant is None:
+            return None
+        budget["ledger"].append(
+            {"type": "close", "at": now().isoformat(timespec="seconds"), "id": grant["id"], "spent": round(grant["spent"], 4)}
+        )
+        budget["active_grant"] = None
+        write_json(pdir / "budget.json", budget)
     return grant
+
+
+class Reservation(float):
+    """The cost reserved by charge(), in the budget currency, with the ids needed to return part of it."""
+
+    charge_id: str
+    grant_id: str
+
+    def __new__(cls, value: float, charge_id: str, grant_id: str) -> Reservation:
+        obj = super().__new__(cls, value)
+        obj.charge_id, obj.grant_id = charge_id, grant_id
+        return obj
 
 
 def charge(
@@ -684,72 +1001,147 @@ def charge(
     unit_price_usd: float | None,
     price_source: str | None,
     note: str = "",
-) -> float:
+) -> Reservation:
     """Reserve the cost of a paid call before making it. Returns the cost in the budget currency.
 
     Raises if there is no grant, the grant expired, the remaining amount is too
     small, or the unit price is unknown.
     """
-    if unit_price_usd is None or unit_price_usd < 0 or not price_source:
+    if unit_price_usd is None or not _finite(unit_price_usd) or unit_price_usd < 0 or not price_source:
         raise UnknownPrice(f"The unit price and its source for {service} are not given, so it will not be called")
-    if units < 0:
-        raise MktError("The number of units is negative")
-    budget = load_budget(pdir)
-    grant = budget.get("active_grant")
-    cur = budget.get("currency", "")
-    if grant is None:
-        raise BudgetExceeded(f"{service} is paid and there is no approved amount, so it will not be called (limit 0)")
-    if _grant_expired(grant, today_str()):
-        raise BudgetExceeded(f"The grant expired on {grant['expires_at']}, so it will not be called")
-    cost = units * unit_price_usd * grant["fx_rate"]
-    remaining = grant["limit"] - grant["spent"]
-    if cost > remaining + 1e-9:
-        raise BudgetExceeded(
-            f"The expected cost of {service} ({cost:.2f} {cur}) exceeds the remaining {remaining:.2f} {cur}, so it will not be called"
+    if not _finite(units) or units < 0:
+        raise MktError("The number of units must be a number of 0 or more")
+    with _budget_lock(pdir):
+        budget = load_budget(pdir)
+        grant = budget.get("active_grant")
+        cur = budget.get("currency", "")
+        if grant is None:
+            raise BudgetExceeded(f"{service} is paid and there is no approved amount, so it will not be called (limit 0)")
+        if _grant_expired(grant, today_str()):
+            raise BudgetExceeded(f"The grant expired on {grant['expires_at']}, so it will not be called")
+        cost = units * unit_price_usd * grant["fx_rate"]
+        remaining = grant["limit"] - grant["spent"]
+        if not math.isfinite(cost) or cost > remaining + 1e-9:
+            raise BudgetExceeded(
+                f"The expected cost of {service} ({cost:.2f} {cur}) exceeds the remaining {remaining:.2f} {cur}, so it will not be called"
+            )
+        grant["spent"] += cost
+        charge_id = _new_id()
+        budget["ledger"].append(
+            {
+                "type": "charge",
+                "at": now().isoformat(timespec="seconds"),
+                "id": charge_id,
+                "grant_id": grant["id"],
+                "service": service,
+                "units": units,
+                "unit_price_usd": unit_price_usd,
+                "price_source": price_source,
+                "cost": round(cost, 6),
+                "note": note,
+            }
         )
-    grant["spent"] += cost
-    budget["ledger"].append(
-        {
-            "type": "charge",
-            "at": now().isoformat(timespec="seconds"),
-            "grant_id": grant["id"],
-            "service": service,
-            "units": units,
-            "unit_price_usd": unit_price_usd,
-            "price_source": price_source,
-            "cost": round(cost, 6),
-            "note": note,
-        }
-    )
-    write_json(pdir / "budget.json", budget)
-    return cost
+        write_json(pdir / "budget.json", budget)
+    return Reservation(cost, charge_id, grant["id"])
 
 
-def refund(pdir: Path, service: str, cost: float, note: str) -> None:
-    """Return a reserved amount that was not used (failed call, fewer results than reserved)."""
-    if cost <= 0:
-        return
-    budget = load_budget(pdir)
-    grant = budget.get("active_grant")
-    if grant is None:
-        return
-    grant["spent"] = max(0.0, grant["spent"] - cost)
-    budget["ledger"].append(
-        {
-            "type": "refund",
-            "at": now().isoformat(timespec="seconds"),
-            "grant_id": grant["id"],
-            "service": service,
-            "cost": round(cost, 6),
-            "note": note,
-        }
-    )
-    write_json(pdir / "budget.json", budget)
+def refund(pdir: Path, service: str, reservation: Reservation, note: str, amount: float | None = None) -> float:
+    """Return all or part of a reservation that was certainly not used: the call was refused before
+    the service did any work, or fewer results came back than were reserved. Returns the amount
+    returned. Nothing is returned if the reservation's grant is no longer the active one."""
+    if not isinstance(reservation, Reservation):
+        raise MktError("refund needs the reservation that charge() returned")
+    back = float(reservation) if amount is None else amount
+    if not _finite(back) or back <= 0:
+        return 0.0
+    back = min(back, float(reservation))
+    with _budget_lock(pdir):
+        budget = load_budget(pdir)
+        grant = budget.get("active_grant")
+        if grant is None or grant["id"] != reservation.grant_id:
+            return 0.0
+        grant["spent"] = max(0.0, grant["spent"] - back)
+        budget["ledger"].append(
+            {
+                "type": "refund",
+                "at": now().isoformat(timespec="seconds"),
+                "charge_id": reservation.charge_id,
+                "grant_id": grant["id"],
+                "service": service,
+                "cost": round(back, 6),
+                "note": note,
+            }
+        )
+        write_json(pdir / "budget.json", budget)
+    return back
+
+
+def settle(pdir: Path, service: str, reservation: Reservation, actual: float, note: str) -> float:
+    """After a paid call whose real cost is known from the service's usage report: return the
+    unused part of the reservation, or record the excess when the call cost more than was
+    reserved (the excess is recorded even past the limit, so the ledger matches the bill, and
+    the caller must stop making paid calls). Returns the excess (0 when within the reservation)."""
+    if not _finite(actual) or actual < 0:
+        raise MktError("The actual cost must be a number of 0 or more")
+    if actual <= float(reservation):
+        refund(pdir, service, reservation, note=f"{note}; actual {actual:.6f}", amount=float(reservation) - actual)
+        return 0.0
+    excess = actual - float(reservation)
+    with _budget_lock(pdir):
+        budget = load_budget(pdir)
+        grant = budget.get("active_grant")
+        if grant is not None and grant["id"] == reservation.grant_id:
+            grant["spent"] += excess
+        budget["ledger"].append(
+            {
+                "type": "overrun",
+                "at": now().isoformat(timespec="seconds"),
+                "charge_id": reservation.charge_id,
+                "grant_id": reservation.grant_id,
+                "service": service,
+                "cost": round(excess, 6),
+                "note": note,
+            }
+        )
+        write_json(pdir / "budget.json", budget)
+    return excess
 
 
 # ---------------------------------------------------------------------------
 # Statistics
 # ---------------------------------------------------------------------------
+
+
+def holm(pvalues: Sequence[float | None]) -> list[float | None]:
+    """Holm step-down adjusted p-values (None stays None). Used whenever one run makes several
+    tests, so that the chance of any false "significant" stays at alpha (Holm 1979)."""
+    idx = sorted((p, i) for i, p in enumerate(pvalues) if p is not None)
+    m = len(idx)
+    adjusted: list[float | None] = [None] * len(pvalues)
+    running = 0.0
+    for rank, (p, i) in enumerate(idx):
+        running = max(running, min(1.0, (m - rank) * p))
+        adjusted[i] = running
+    return adjusted
+
+
+def views_needed(base_rate: float, min_lift: float, alpha: float, power: float = 0.8, tests: int = 1) -> int:
+    """People needed in each group to detect a relative change of at least `min_lift` in a rate
+    of `base_rate` with a two-sided two-proportion z-test (normal approximation; Fleiss, Statistical
+    Methods for Rates and Proportions). alpha is divided by the number of tests (Bonferroni), a
+    plan that stays valid under the Holm adjustment used when the results are compared."""
+    from statistics import NormalDist
+
+    if not (0 < base_rate < 1) or min_lift <= 0 or not (0 < alpha < 1) or not (0 < power < 1) or tests < 1:
+        raise MktError("views_needed needs 0 < base_rate < 1, min_lift > 0, 0 < alpha < 1, 0 < power < 1 and tests >= 1")
+    p1, p2 = base_rate, base_rate * (1 + min_lift)
+    if p2 >= 1:
+        raise MktError(f"A lift of {min_lift:.0%} on a rate of {base_rate:.1%} goes past 100%")
+    z_a = NormalDist().inv_cdf(1 - alpha / tests / 2)
+    z_b = NormalDist().inv_cdf(power)
+    pbar = (p1 + p2) / 2
+    n = (z_a * math.sqrt(2 * pbar * (1 - pbar)) + z_b * math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))) ** 2 / (p2 - p1) ** 2
+    return math.ceil(n)
 
 
 def normal_cdf(z: float) -> float:
@@ -795,6 +1187,15 @@ def proportion_test(x_a: int, n_a: int, x_b: int, n_b: int, alternative: str = "
 # ---------------------------------------------------------------------------
 # Text
 # ---------------------------------------------------------------------------
+
+
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+PHONE_RE = re.compile(r"\+?\d[\d\- ()]{8,}\d")
+
+
+def mask_contacts(text: str) -> str:
+    """Replace email addresses and phone numbers with [email] and [phone]."""
+    return PHONE_RE.sub("[phone]", EMAIL_RE.sub("[email]", text or ""))
 
 
 def normalize_text(text: str) -> str:
@@ -928,7 +1329,7 @@ def http_json(
     while True:
         req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _API_OPENER.open(req, timeout=timeout) as resp:
                 raw = resp.read()
             break
         except urllib.error.HTTPError as e:
@@ -937,7 +1338,7 @@ def http_json(
                 attempt += 1
                 continue
             detail = " ".join(e.read()[:500].decode("utf-8", "replace").split())
-            raise MktError(f"{host} returned an error (HTTP {e.code}): {detail}") from e
+            raise HttpStatusError(f"{host} returned an error (HTTP {e.code}): {detail}", e.code) from e
         except urllib.error.URLError as e:
             reason = str(e.reason)
             if "403" in reason or "407" in reason or "Tunnel" in reason:
@@ -947,12 +1348,12 @@ def http_json(
                 attempt += 1
                 continue
             raise MktError(f"Could not connect to {host}: {reason}") from e
-        except OSError as e:  # timeouts and connection resets while reading
+        except OSError as e:  # timeouts and connection resets after the request was sent
             if safe and attempt < HTTP_RETRIES:
                 _sleep(_retry_wait(attempt, None))
                 attempt += 1
                 continue
-            raise MktError(f"The connection to {host} failed: {e}") from e
+            raise OutcomeUnknown(f"The connection to {host} failed after the request was sent: {e}") from e
     if not raw:
         return None
     try:
@@ -1087,75 +1488,101 @@ def gsc_query(
         if len(batch) < body["rowLimit"]:
             break
         start_row += len(batch)
+    else:
+        raise MktError(f"Search Console has more than {max_rows} rows for {start_date}..{end_date}; use a shorter period or a filter")
     return rows
 
 
-def ga4_run_report(property_id: str, body: dict, *, http=http_json) -> list[dict]:
-    """Run a GA4 Data API report (free, subject to quotas). Rows become {name: value}."""
-    if not re.fullmatch(r"\d+", str(property_id)):
-        raise MktError("A GA4 property ID is numeric")
-    url = f"https://analyticsdata.googleapis.com/v1beta/properties/{property_id}:runReport"
-    resp = http("POST", url, headers=_google_headers(), body=body, idempotent=True) or {}
-    dims = [h["name"] for h in resp.get("dimensionHeaders", [])]
-    mets = [h["name"] for h in resp.get("metricHeaders", [])]
-    out = []
-    for r in resp.get("rows", []):
-        row: dict[str, Any] = {n: v.get("value") for n, v in zip(dims, r.get("dimensionValues", []))}
-        for n, v in zip(mets, r.get("metricValues", [])):
-            row[n] = _number(v.get("value"))
-        out.append(row)
-    return out
+def gsc_last_data_date(site: str, *, today: str | None = None, http=http_json) -> dt.date:
+    """The latest day Search Console has final data for. The API returns final data only by
+    default, and a day's data becomes final a few days later (Google Search Central blog,
+    "Fresher data in your site's Search Performance report"), so the delay is read, not assumed."""
+    end = _today(today)
+    start = end - dt.timedelta(days=30)
+    rows = gsc_query(site, start.isoformat(), end.isoformat(), ["date"], http=http)
+    dates = sorted(r["date"] for r in rows if r.get("date"))
+    if not dates:
+        raise MktError("Search Console has no data for the last 30 days for this property")
+    return parse_date(dates[-1], "Search Console date")
 
 
-def _number(val: Any) -> Any:
-    if val is None:
-        return None
-    try:
-        f = float(val)
-    except (TypeError, ValueError):
-        return val
-    return int(f) if f.is_integer() and "." not in str(val) and "e" not in str(val).lower() else f
+def range_ending(end: dt.date, days: int) -> str:
+    """The `days` days that end on `end`, as "YYYY-MM-DD:YYYY-MM-DD"."""
+    if days < 1:
+        raise MktError("A period needs at least one day")
+    return f"{(end - dt.timedelta(days=days - 1)).isoformat()}:{end.isoformat()}"
 
 
-def ga4_stage_users(
+GA4_FUNNEL_BREAKDOWN_LIMIT = 1000
+# GA4 keeps the event data behind funnel reports for 2 months by default, or 14 months if the
+# property's data retention is set so (GA4 Help: "Data retention"). Older periods come back empty.
+GA4_RETENTION_NOTE = (
+    "GA4 keeps the data behind funnel reports for 2 months unless the property's data retention is set to 14 months "
+    "(Admin > Data collection and modification > Data retention), so this period may be outside it"
+)
+
+
+def ga4_funnel(
     property_id: str,
     start_date: str,
     end_date: str,
     stage_events: dict[str, str],
     *,
-    extra_dimension: str | None = None,
+    breakdown: str | None = None,
+    landing_page: str | None = None,
     http=http_json,
 ) -> dict:
-    """Users who triggered each stage's event, from GA4 (free).
+    """People who went through the stages in order, from GA4's funnel report (free; Data API
+    runFunnelReport, closed funnel: people must start at the first stage and are counted at a
+    stage only if they completed the stages before it in order, as in GA4's funnel exploration).
 
-    stage_events: {"visit": "session_start", "signup": "sign_up", ...}
-    With extra_dimension (e.g. landingPagePlusQueryString or
-    sessionDefaultChannelGroup) returns {value: {stage: users}}; otherwise {stage: users}.
+    stage_events: {"visit": "session_start", "signup": "sign_up", ...} in funnel order.
+    breakdown: a dimension to split by (e.g. landingPage, sessionDefaultChannelGroup).
+    landing_page: count only people whose first stage happened in a session that landed on this path.
+    Returns {"total": {stage: users}, "by": {value: {stage: users}}, "truncated": bool}; "truncated"
+    means GA4 returned the first GA4_FUNNEL_BREAKDOWN_LIMIT breakdown values only.
     """
+    if not re.fullmatch(r"\d+", str(property_id)):
+        raise MktError("A GA4 property ID is numeric")
     if not stage_events:
         raise MktError("The mapping from stages to GA4 events (funnel_ga4_events) is not set")
     start_date, end_date = parse_range(f"{start_date}:{end_date}")
-    events = list(dict.fromkeys(stage_events.values()))
-    dims = [{"name": "eventName"}] + ([{"name": extra_dimension}] if extra_dimension else [])
-    body = {
-        "dateRanges": [{"startDate": start_date, "endDate": end_date}],
-        "dimensions": dims,
-        "metrics": [{"name": "totalUsers"}],
-        "dimensionFilter": {"filter": {"fieldName": "eventName", "inListFilter": {"values": events}}},
-        "limit": 100000,
-    }
-    rows = ga4_run_report(property_id, body, http=http)
-    by_key: dict[str, dict[str, int]] = {}
-    for r in rows:
-        key = r.get(extra_dimension, "") if extra_dimension else ""
-        by_key.setdefault(key, {})[r["eventName"]] = int(r.get("totalUsers") or 0)
-
-    def to_stages(ev_counts: dict[str, int]) -> dict[str, int]:
-        return {stage: ev_counts.get(ev, 0) for stage, ev in stage_events.items()}
-
-    if extra_dimension:
-        return {k: to_stages(v) for k, v in by_key.items()}
-    return to_stages(by_key.get("", {}))
+    stages = list(stage_events)
+    steps = []
+    for i, stage in enumerate(stages):
+        expr: dict[str, Any] = {"funnelEventFilter": {"eventName": stage_events[stage]}}
+        if i == 0 and landing_page:
+            expr = {"andGroup": {"expressions": [expr, {"funnelFieldFilter": {
+                "fieldName": "landingPage", "stringFilter": {"matchType": "EXACT", "value": landing_page}}}]}}
+        steps.append({"name": stage, "filterExpression": expr})
+    body: dict[str, Any] = {"dateRanges": [{"startDate": start_date, "endDate": end_date}], "funnel": {"isOpenFunnel": False, "steps": steps}}
+    if breakdown:
+        body["funnelBreakdown"] = {"breakdownDimension": {"name": breakdown}, "limit": GA4_FUNNEL_BREAKDOWN_LIMIT}
+    url = f"https://analyticsdata.googleapis.com/v1alpha/properties/{property_id}:runFunnelReport"
+    resp = http("POST", url, headers=_google_headers(), body=body, idempotent=True)
+    table = (resp or {}).get("funnelTable") if isinstance(resp, dict) else None
+    if not isinstance(table, dict):
+        raise MktError("GA4 answered the funnel report in an unexpected shape (no funnelTable)")
+    dims = [h.get("name") for h in table.get("dimensionHeaders", [])]
+    mets = [h.get("name") for h in table.get("metricHeaders", [])]
+    if "funnelStepName" not in dims or "activeUsers" not in mets:
+        raise MktError("GA4's funnel report has no funnelStepName or activeUsers column")
+    total = {stage: 0 for stage in stages}
+    by: dict[str, dict[str, int]] = {}
+    for r in table.get("rows", []):
+        dv = [v.get("value", "") for v in r.get("dimensionValues", [])]
+        mv = [v.get("value") for v in r.get("metricValues", [])]
+        m = re.match(r"(\d+)\. ", dv[dims.index("funnelStepName")])
+        if not m or not 1 <= int(m.group(1)) <= len(stages):
+            raise MktError(f"GA4 returned an unknown funnel step: {dv[dims.index('funnelStepName')]}")
+        stage = stages[int(m.group(1)) - 1]
+        users = int(parse_number(mv[mets.index("activeUsers")], "activeUsers"))
+        key = dv[dims.index(breakdown)] if breakdown and breakdown in dims else "RESERVED_TOTAL"
+        if key == "RESERVED_TOTAL":
+            total[stage] = users
+        else:
+            by.setdefault(key, {s: 0 for s in stages})[stage] = users
+    return {"total": total, "by": by, "truncated": bool(breakdown) and len(by) >= GA4_FUNNEL_BREAKDOWN_LIMIT}
 
 
 def page_sizes(total: int, min_size: int, max_size: int) -> list[int]:
@@ -1177,12 +1604,16 @@ def x_recent_search(
     price_source: str | None,
     *,
     http=http_json,
-) -> list[dict]:
-    """X API recent search (paid per post returned).
+) -> tuple[list[dict], str | None]:
+    """X API recent search (paid per post returned). Returns (posts, why it stopped early or None).
+    A failure after some pages were paid for does not lose them: the posts so far are returned.
 
     The API returns 10-100 posts per request, so page sizes are decided first and
     their total (the most that can be billed) is reserved before the first call.
-    The difference to what was actually returned is refunded.
+    Returned afterwards: the pages never requested, the part of each answered page that
+    came back empty, and pages the API refused with a 4xx error (except 408). A page whose answer
+    was lost (a timeout after sending) or that ended in a server error stays charged in full,
+    because X may have billed it.
     """
     if not (1 <= max_posts <= 10000):
         raise MktError("The number of posts must be between 1 and 10000")
@@ -1190,21 +1621,44 @@ def x_recent_search(
     billable = sum(sizes)
     reserved = charge(pdir, "X API recent search", billable, unit_price_usd, price_source, note=query)
     fetched: list[dict] = []
+    kept = 0  # posts that stay charged
     next_token = None
+    stopped: str | None = None
     try:
         for size in sizes:
             params = {"query": query, "max_results": size, "tweet.fields": "created_at,public_metrics,lang,author_id"}
             if next_token:
                 params["next_token"] = next_token
-            resp = http("GET", "https://api.x.com/2/tweets/search/recent", headers=bearer("X_BEARER_TOKEN"), params=params) or {}
-            fetched.extend(resp.get("data", []))
-            next_token = (resp.get("meta") or {}).get("next_token")
+            try:
+                resp = http("GET", "https://api.x.com/2/tweets/search/recent", headers=bearer("X_BEARER_TOKEN"), params=params)
+            except OutcomeUnknown as e:
+                kept += size
+                stopped = str(e)
+                break
+            except HttpStatusError as e:
+                if not (400 <= e.status < 500 and e.status != 408):
+                    kept += size  # a server error may still have been billed
+                stopped = str(e)
+                break
+            except MktError as e:  # not sent (for example the host is not allowed here)
+                stopped = str(e)
+                break
+            data = (resp or {}).get("data", []) if isinstance(resp, dict) else None
+            if not isinstance(data, list) or not all(isinstance(d, dict) and d.get("id") and isinstance(d.get("text"), str) for d in data):
+                kept += size
+                stopped = "The X API answered in an unexpected shape"
+                break
+            kept += len(data)
+            fetched.extend(data)
+            next_token = ((resp.get("meta") or {}) if isinstance(resp.get("meta"), dict) else {}).get("next_token")
             if not next_token:
                 break
     finally:
-        got = min(len(fetched), billable)
-        refund(pdir, "X API recent search", reserved * (billable - got) / billable, note=f"reserved {billable}, received {got}")
-    return fetched[:max_posts]
+        unused = billable - min(kept, billable)
+        refund(pdir, "X API recent search", reserved, note=f"reserved {billable}, charged {min(kept, billable)}", amount=reserved * unused / billable)
+    if stopped and not fetched:
+        raise MktError(stopped)
+    return fetched[:max_posts], stopped
 
 
 # ---------------------------------------------------------------------------
@@ -1220,6 +1674,7 @@ PAGE_USER_AGENT = "marketing-engineering-skills/1 (+https://github.com/k-nakajim
 PAGE_DELAY_SECONDS = 1.0  # a person-paced interval between two requests to the same host
 PAGE_MAX_BYTES = 5_000_000  # larger responses are not pages worth comparing
 PAGE_TIMEOUT_SECONDS = 30
+PAGE_TOTAL_SECONDS = 60  # the most time one page (with its redirects) may take to arrive
 _last_request_at: dict[str, float] = {}
 _robots_cache: dict[str, urllib.robotparser.RobotFileParser | None] = {}
 
@@ -1233,9 +1688,66 @@ def _wait_for_host(host: str) -> None:
     _last_request_at[host] = time.monotonic()
 
 
-def _open(url: str, opener=None):
+def check_public_host(url: str) -> None:
+    """Refuse addresses that are not on the public internet (this machine, the local network,
+    cloud metadata addresses), so a page list or a redirect cannot reach internal services.
+    A host name that does not resolve here is left to the proxy that resolves it."""
+    import ipaddress
+    import socket
+
+    host = (urllib.parse.urlsplit(url).hostname or "").rstrip(".").lower()
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        raise MktError(f"Not a public address: {url}")
+    try:
+        addrs = {ipaddress.ip_address(host)}
+    except ValueError:
+        try:
+            addrs = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
+        except (socket.gaierror, UnicodeError, ValueError):
+            return
+    if any(not a.is_global for a in addrs):
+        raise MktError(f"Not a public address: {url}")
+
+
+class _PageRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to a public http(s) address and, for pages (not robots.txt itself),
+    only where that host's robots.txt allows it."""
+
+    def __init__(self, check_robots: bool) -> None:
+        super().__init__()
+        self.check_robots = check_robots
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_url(newurl):
+            raise MktError(f"redirected to a non-web address ({newurl})")
+        check_public_host(newurl)
+        if self.check_robots and not robots_allowed(newurl):
+            raise RobotsDisallowed(f"redirected to {newurl}, which robots.txt does not allow fetching")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_PAGE_OPENER = urllib.request.build_opener(_PageRedirect(check_robots=True))
+_ROBOTS_OPENER = urllib.request.build_opener(_PageRedirect(check_robots=False))
+
+
+def _open(url: str, opener=None, *, robots: bool = False):
     req = urllib.request.Request(url, headers={"User-Agent": PAGE_USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.5"})
-    return (opener or urllib.request.urlopen)(req, timeout=PAGE_TIMEOUT_SECONDS)
+    default = _ROBOTS_OPENER if robots else _PAGE_OPENER
+    return (opener or default.open)(req, timeout=PAGE_TIMEOUT_SECONDS)
+
+
+def _read_limited(resp, started: float) -> bytes:
+    """Read at most PAGE_MAX_BYTES + 1 bytes, stopping once PAGE_TOTAL_SECONDS have passed."""
+    chunks, size = [], 0
+    while size <= PAGE_MAX_BYTES:
+        if time.monotonic() - started > PAGE_TOTAL_SECONDS:
+            raise MktError(f"took longer than {PAGE_TOTAL_SECONDS} seconds")
+        chunk = resp.read(min(65536, PAGE_MAX_BYTES + 1 - size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
 
 
 def robots_allowed(url: str, opener=None) -> bool:
@@ -1246,8 +1758,9 @@ def robots_allowed(url: str, opener=None) -> bool:
         rp = urllib.robotparser.RobotFileParser()
         try:
             _wait_for_host(parts.netloc)
-            with _open(base + "/robots.txt", opener) as resp:
-                rp.parse(resp.read(PAGE_MAX_BYTES).decode("utf-8", "replace").splitlines())
+            check_public_host(base)
+            with _open(base + "/robots.txt", opener, robots=True) as resp:
+                rp.parse(_read_limited(resp, time.monotonic())[:PAGE_MAX_BYTES].decode("utf-8", "replace").splitlines())
             _robots_cache[base] = rp
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
@@ -1256,7 +1769,8 @@ def robots_allowed(url: str, opener=None) -> bool:
             elif 400 <= e.code < 500:
                 _robots_cache[base] = None  # no robots.txt: everything is allowed
             else:
-                raise MktError(f"Could not read {base}/robots.txt (HTTP {e.code}); not fetching the page") from e
+                # RFC 9309 2.3.1.4: a server error on robots.txt means the whole site is treated as disallowed
+                raise RobotsDisallowed(f"{base}/robots.txt answered HTTP {e.code}, so the site is treated as not allowing fetching (RFC 9309)") from e
         except (urllib.error.URLError, OSError) as e:
             reason = getattr(e, "reason", e)
             raise MktError(f"Could not reach {parts.netloc} from this environment ({reason})") from e
@@ -1268,12 +1782,14 @@ def fetch_page(url: str, opener=None) -> dict:
     """Fetch one public page. Returns {"url", "final_url", "status", "html"}; raises MktError with the reason."""
     if not is_url(url):
         raise MktError(f"Not an http(s) URL: {url}")
+    check_public_host(url)
     if not robots_allowed(url, opener):
-        raise MktError(f"robots.txt of {urllib.parse.urlsplit(url).netloc} does not allow fetching this page")
+        raise RobotsDisallowed(f"robots.txt of {urllib.parse.urlsplit(url).netloc} does not allow fetching this page")
     _wait_for_host(urllib.parse.urlsplit(url).netloc)
+    started = time.monotonic()
     try:
         with _open(url, opener) as resp:
-            raw = resp.read(PAGE_MAX_BYTES + 1)
+            raw = _read_limited(resp, started)
             status = getattr(resp, "status", 200)
             final_url = resp.geturl() if hasattr(resp, "geturl") else url
             ctype = resp.headers.get("Content-Type", "") if getattr(resp, "headers", None) else ""
@@ -1355,14 +1871,26 @@ def parse_page(html_text: str) -> dict:
 
 
 def url_status(url: str, opener=None) -> dict:
-    """Status of a URL as a visitor would see it: {"status", "final_url", "redirected"} or {"error"}."""
+    """Status of a URL as a visitor would see it: {"status", "final_url", "redirected"} or {"error"}.
+    Only the status is read (the page body is not downloaded); robots.txt and public-address
+    rules are the same as for fetch_page."""
     try:
-        page = fetch_page(url, opener)
+        if not is_url(url):
+            raise MktError(f"Not an http(s) URL: {url}")
+        check_public_host(url)
+        if not robots_allowed(url, opener):
+            raise RobotsDisallowed(f"robots.txt of {urllib.parse.urlsplit(url).netloc} does not allow fetching this page")
+        _wait_for_host(urllib.parse.urlsplit(url).netloc)
+        with _open(url, opener) as resp:
+            status = getattr(resp, "status", 200)
+            final = resp.geturl() if hasattr(resp, "geturl") else url
+    except urllib.error.HTTPError as e:
+        return {"status": e.code}
+    except (urllib.error.URLError, OSError) as e:
+        return {"error": f"could not connect ({getattr(e, 'reason', e)})"}
     except MktError as e:
-        m = re.match(r"HTTP (\d+)", str(e))
-        return {"status": int(m.group(1))} if m else {"error": str(e)}
-    final = page["final_url"]
-    return {"status": page["status"], "final_url": final, "redirected": final.rstrip("/") != url.rstrip("/")}
+        return {"error": str(e)}
+    return {"status": status, "final_url": final, "redirected": final.rstrip("/") != url.rstrip("/")}
 
 
 def normalize_url(url: str) -> str:
@@ -1504,10 +2032,26 @@ def credentials_overview() -> list[dict]:
 PROBE_DEFAULT = ["google", "youtube", "meta", "openai"]
 
 
+def check_own_wp_site(host: str, config: dict) -> None:
+    """The WordPress password is only sent to the product's own site: the host of cms_site_url
+    if it is set, otherwise the host of site_url or one of its subdomains."""
+    own = urllib.parse.urlsplit(str(config.get("cms_site_url") or "")).hostname
+    if own:
+        if host != own:
+            raise MktError(f"The WordPress site must be the one in cms_site_url ({own})")
+        return
+    base = urllib.parse.urlsplit(str(config.get("site_url") or "")).hostname
+    if not base:
+        raise MktError("Set site_url (or cms_site_url) in config.json before using WordPress")
+    if host != base and not host.endswith("." + base):
+        raise MktError(f"The WordPress site must be {base} or a subdomain of it; for another host set cms_site_url in config.json")
+
+
 def probe(
     service: str,
     *,
     wp_site: str | None = None,
+    wp_config: dict | None = None,
     google_ads_version: str | None = None,
     ga4_property: str | None = None,
     http=http_json,
@@ -1584,6 +2128,9 @@ def probe(
     if service == "wordpress":
         if not wp_site or not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[^?#]*)?", wp_site):
             raise MktError("Give --wp-site https://your-site")
+        if wp_config is None:
+            raise MktError("The wordpress probe needs --data-repo and --product, so the password is sent only to the product's own site")
+        check_own_wp_site(urllib.parse.urlsplit(wp_site).hostname or "", wp_config)
         import base64
 
         user, pw = env_token("WP_USER"), env_token("WP_APP_PASSWORD")
@@ -1677,9 +2224,15 @@ def _cli_x_search(argv: Sequence[str]) -> None:
     ap.add_argument("--price-source", required=True, help="URL of the pricing page")
     args = ap.parse_args(argv)
     pdir = require_product(args.data_repo, args.product)
-    posts = x_recent_search(pdir, args.query, args.max_posts, args.unit_price_usd, args.price_source)
-    out = save_run(pdir, args.skill, args.name, {"source": "x_api", "query": args.query, "posts": posts})
+    _check_skill_and_name(args.skill, args.name)
+    target = pdir / "data" / args.skill / today_str() / f"{args.name}.json"
+    if target.exists():  # checked before paying, so paid posts are never overwritten
+        raise MktError(f"{target} already exists (posts paid for earlier today). Use another --name")
+    posts, stopped = x_recent_search(pdir, args.query, args.max_posts, args.unit_price_usd, args.price_source)
+    out = save_run(pdir, args.skill, args.name, {"source": "x_api", "query": args.query, "posts": posts, "stopped_early": stopped})
     print(f"Saved {len(posts)} posts: {out}")
+    if stopped:
+        raise MktError(f"The search stopped early ({stopped}); the posts received were saved")
 
 
 def _cli_credentials(argv: Sequence[str]) -> None:
@@ -1697,6 +2250,8 @@ def _cli_credentials(argv: Sequence[str]) -> None:
         help=f"Services to test with one free read-only request (default: {' '.join(PROBE_DEFAULT)}); also google-ads, instagram-login, wordpress",
     )
     ap.add_argument("--wp-site", help="WordPress site URL for the wordpress probe")
+    ap.add_argument("--data-repo", help="Data repository (the wordpress probe checks the site against the product's config)")
+    ap.add_argument("--product", help="Product slug (with --data-repo)")
     ap.add_argument("--google-ads-version", help="Google Ads API version for the google-ads probe, e.g. v22")
     ap.add_argument("--ga4-property", help="GA4 property ID to include in the google probe")
     args = ap.parse_args(argv)
@@ -1709,10 +2264,16 @@ def _cli_credentials(argv: Sequence[str]) -> None:
         print("A network secret cannot be seen from the session; use --probe to test it.")
         return
     failed = False
+    wp_config = load_config(require_product(args.data_repo, args.product)) if args.data_repo and args.product else None
     for service in args.probe or PROBE_DEFAULT:
         try:
             result = probe(
-                service, wp_site=args.wp_site, google_ads_version=args.google_ads_version, ga4_property=args.ga4_property, http=http_json
+                service,
+                wp_site=args.wp_site,
+                wp_config=wp_config,
+                google_ads_version=args.google_ads_version,
+                ga4_property=args.ga4_property,
+                http=http_json,
             )
             print(f"OK   {result}")
         except MktError as e:
@@ -1816,6 +2377,76 @@ def _cli_config(argv: Sequence[str]) -> None:
     print(f"{args.key} set")
 
 
+def _cli_context(argv: Sequence[str]) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="mkt_common.py context", description="Show context.md or replace one section of it")
+    ap.add_argument("action", choices=["show", "set"])
+    ap.add_argument("--data-repo", required=True)
+    ap.add_argument("--product", required=True)
+    ap.add_argument("--section", help="The section heading, as written after '## ' in context.md")
+    ap.add_argument("--text-file", help="A file with the section's new text (the user's words)")
+    args = ap.parse_args(argv)
+    pdir = require_product(args.data_repo, args.product)
+    if args.action == "show":
+        print((pdir / "context.md").read_text(encoding="utf-8"))
+        return
+    if not args.section or not args.text_file:
+        raise MktError("set needs --section and --text-file")
+    p = Path(args.text_file)
+    if not p.is_file():
+        raise MktError(f"Text file not found: {p}")
+    left = set_context_section(pdir, args.section, p.read_text(encoding="utf-8"))
+    print(f"Section '{args.section}' saved. Still unfilled: {', '.join(left) if left else 'none'}")
+
+
+def latest_runs(pdir: Path, skill: str | None = None) -> list[dict]:
+    """The latest saved run of every name (of one skill, or of all), with its date."""
+    out = []
+    base = pdir / "data"
+    if not base.is_dir():
+        return out
+    for sdir in sorted(p for p in base.iterdir() if p.is_dir() and (skill is None or p.name == skill)):
+        names = sorted({f.stem for f in sdir.glob("*/*.json")})
+        for name in names:
+            runs = list_runs(pdir, sdir.name, name)
+            if runs:
+                out.append({"skill": sdir.name, "name": name, "date": runs[-1].parent.name, "path": str(runs[-1].relative_to(pdir))})
+    return out
+
+
+def _cli_runs(argv: Sequence[str]) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="mkt_common.py runs", description="List the latest saved result of every kind, with its date")
+    ap.add_argument("--data-repo", required=True)
+    ap.add_argument("--product", required=True)
+    ap.add_argument("--skill", help="Only this skill's results")
+    args = ap.parse_args(argv)
+    pdir = require_product(args.data_repo, args.product)
+    if args.skill:
+        _check_skill_and_name(args.skill, None)
+    rows = latest_runs(pdir, args.skill)
+    for r in rows:
+        print(f"{r['date']}  {r['skill']}  {r['name']}  {r['path']}")
+    if not rows:
+        print("No saved results yet")
+
+
+def _cli_draft(argv: Sequence[str]) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="mkt_common.py draft", description="Save a draft under drafts/<mkt-NN>/<date>/ in the product folder")
+    ap.add_argument("--data-repo", required=True)
+    ap.add_argument("--product", required=True)
+    ap.add_argument("--skill", required=True, help="The skill the draft belongs to, e.g. mkt-05-social-content")
+    ap.add_argument("--file", required=True, help="The draft to save")
+    ap.add_argument("--name", help="File name to save it as (default: the file's own name)")
+    args = ap.parse_args(argv)
+    pdir = require_product(args.data_repo, args.product)
+    print(save_draft_file(pdir, args.skill, args.file, args.name))
+
+
 def _main(argv: Sequence[str] | None = None) -> None:
     import sys
 
@@ -1826,6 +2457,9 @@ def _main(argv: Sequence[str] | None = None) -> None:
         "config": _cli_config,
         "record": _cli_record,
         "save": _cli_save,
+        "context": _cli_context,
+        "draft": _cli_draft,
+        "runs": _cli_runs,
         "budget": _cli_budget,
         "x-search": _cli_x_search,
         "credentials": _cli_credentials,

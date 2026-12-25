@@ -6,8 +6,14 @@ Input (--input):
   "rights": {"basis": "own" | "licensed", "evidence": "where the licence or release is stored",
              "synthetic_media_consent": true},          # required when person, face or voice changes
   "elements": {"hook": "original first line", "person": "creator A", "voice": "creator A", "cta": "..."},
-  "alternatives": {"hook": ["new line 1", "new line 2"], "voice": ["voice B"]}
+  "alternatives": {"hook": ["new line 1", "new line 2"], "voice": ["voice B"]},
+  "original_results": {"views": 20000, "retained": 6000, "signups": 120},   # the original video so far
+  "min_lift": 0.2                     # the smallest relative improvement worth acting on (the user's choice)
 }
+From the original's rates and min_lift, the views each variant (and the original) needs before it
+is judged are computed in advance (power 0.8, alpha 0.05 split over every test the comparison will
+make), so results are judged once, at a size fixed beforehand: looking at results again and again
+and stopping when one looks good makes false winners more likely.
 
 Every variant changes exactly one element, so a result can be attributed to that change.
 The script refuses to plan anything when the rights are not recorded, and refuses person,
@@ -63,7 +69,20 @@ def plan(data: object) -> dict:
             if alt == elements[el]:
                 raise mc.MktError(f"An alternative for '{el}' is the same as the original")
             variants.append({"variant_id": f"{base_id}.{el}{n}", "changed": el, "from": elements[el], "to": alt})
-    return {"base_id": base_id, "rights": rights, "elements": elements, "variants": variants}
+    results = data.get("original_results")
+    lift = data.get("min_lift")
+    if not isinstance(results, dict) or not all(isinstance(results.get(k), int) and not isinstance(results.get(k), bool) and results[k] >= 0 for k in ("views", "retained", "signups")):
+        raise mc.MktError("original_results needs whole numbers views, retained and signups (the original video's results so far)")
+    if isinstance(lift, bool) or not isinstance(lift, (int, float)) or not 0 < lift <= 5:
+        raise mc.MktError("min_lift must be the smallest relative improvement worth acting on, e.g. 0.2 for +20%")
+    tests = len(variants) * 2  # two rates per variant, each a two-sided decision (as compare_variants.py makes)
+    needed = {}
+    for rate in ("retained", "signups"):
+        if not results["views"] or not 0 < results[rate] < results["views"]:
+            raise mc.MktError(f"The original needs some {rate} and some views without it to plan the sample size")
+        needed[rate] = mc.views_needed(results[rate] / results["views"], float(lift), 0.05, 0.8, tests)
+    return {"base_id": base_id, "rights": rights, "elements": elements, "variants": variants,
+            "min_lift": float(lift), "views_needed": max(needed.values()), "views_needed_by_rate": needed}
 
 
 def run(data_repo: str, product: str, input_path: str) -> dict:
@@ -84,7 +103,7 @@ def main() -> None:
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"{len(result['variants'])} variants of {result['base_id']}:")
+    print(f"{len(result['variants'])} variants of {result['base_id']} (judge each after {result['views_needed']} views, and the original too):")
     for v in result["variants"]:
         print(f"- {v['variant_id']}: {v['changed']}: {str(v['from'])[:40]} -> {str(v['to'])[:40]}")
 

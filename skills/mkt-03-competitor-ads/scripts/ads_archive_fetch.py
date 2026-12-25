@@ -33,7 +33,7 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
 import mkt_common as mc  # noqa: E402
 
 SKILL = "mkt-03-competitor-ads"
-FIELDS ="id,page_name,ad_creative_bodies,ad_delivery_start_time,ad_delivery_stop_time,publisher_platforms,ad_snapshot_url"
+FIELDS ="id,page_name,ad_creative_bodies,ad_delivery_start_time,ad_delivery_stop_time,publisher_platforms"
 
 
 def list_param(values: list[str]) -> str:
@@ -45,20 +45,23 @@ def list_param(values: list[str]) -> str:
 
 
 def to_rows(items: list[dict]) -> list[dict]:
+    """Ads with an ID, an advertiser and text. The link saved is the public Ad Library page of the
+    ad (facebook.com/ads/library/?id=<id>), not ad_snapshot_url, which carries the access token."""
     rows = []
     for it in items:
         text = "\n".join(b for b in (it.get("ad_creative_bodies") or []) if b)
-        if not it.get("page_name") or not text:
+        ad_id = str(it.get("id") or "")
+        if not ad_id.isdigit() or not it.get("page_name") or not text:
             continue
         rows.append(
             {
                 "advertiser": it["page_name"],
-                "ad_id": it.get("id"),
+                "ad_id": ad_id,
                 "text": text,
                 "start_date": (it.get("ad_delivery_start_time") or "")[:10] or None,
                 "end_date": (it.get("ad_delivery_stop_time") or "")[:10] or None,
                 "platforms": it.get("publisher_platforms") or [],
-                "url": it.get("ad_snapshot_url") or "",
+                "url": f"https://www.facebook.com/ads/library/?id={ad_id}",
                 "source": "ads_archive_api",
             }
         )

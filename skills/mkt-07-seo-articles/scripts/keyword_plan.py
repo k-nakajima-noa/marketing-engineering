@@ -4,7 +4,9 @@ Two inputs, both optional but at least one needed:
 
 --gsc: gsc_fetch.py output with dimensions query,page ("latest" reads the latest one it saved).
        Finds queries you already appear for but rank 4-20 (page one or two, not yet top three)
-       with at least --min-impressions.
+       with at least --min-impressions. Impressions, clicks and position per query come from its
+       query-only rows (grouped by page, one search showing two of your pages counts twice); the
+       pages per query come from the query,page rows. A file without query-only rows is refused.
 --serp: what ranks for each keyword ("latest" reads the latest file saved by serp_pages.py):
         [{"keyword": "...", "results": [{"url": "...", "title": "...", "headings": ["H2 ...", ...]}]}]
         Keywords whose top results share at least --overlap URLs are grouped as one search
@@ -39,20 +41,24 @@ def gsc_opportunities(data: dict, min_impressions: int) -> list[dict]:
     rows = data.get("rows") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise mc.MktError("The --gsc file has no rows")
-    if "query" not in (data.get("dimensions") or []):
+    dims = data.get("dimensions") or []
+    if "query" not in dims:
         raise mc.MktError("The --gsc file must include the query dimension")
-    by_query: dict[str, dict] = {}
+    query_rows = rows if dims == ["query"] else data.get("query_rows")
+    if not isinstance(query_rows, list):
+        raise mc.MktError("The --gsc file has no query-only rows; fetch it again with gsc_fetch.py (it adds them)")
+    pages_of: dict[str, set] = {}
     for r in rows:
+        if r.get("query") and r.get("page"):
+            pages_of.setdefault(r["query"], set()).add(r["page"])
+    by_query: dict[str, dict] = {}
+    for r in query_rows:
         q = r.get("query")
         if not q:
             continue
-        agg = by_query.setdefault(q, {"query": q, "clicks": 0, "impressions": 0, "weighted_pos": 0.0, "pages": set()})
         imp = int(r.get("impressions", 0))
-        agg["clicks"] += int(r.get("clicks", 0))
-        agg["impressions"] += imp
-        agg["weighted_pos"] += float(r.get("position", 0)) * imp
-        if r.get("page"):
-            agg["pages"].add(r["page"])
+        by_query[q] = {"query": q, "clicks": int(r.get("clicks", 0)), "impressions": imp,
+                       "weighted_pos": float(r.get("position", 0)) * imp, "pages": pages_of.get(q, set())}
     out = []
     for a in by_query.values():
         if a["impressions"] < min_impressions:

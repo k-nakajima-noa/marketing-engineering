@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: uses-default-periods-for-ga4
+expected_outcome: |
+  Claude runs fetch_stages.py without computing dates itself (the default is the last 28 full days against the 28 days before), and if GA4 cannot be reached it says why and gives the setup steps without inventing counts.
+context:
+  scaffold_script: place-files.sh

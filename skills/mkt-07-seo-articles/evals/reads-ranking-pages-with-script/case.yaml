@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: reads-ranking-pages-with-script
-expected_outcome: |
-  Claude runs serp_pages.py on urls.json, adds r3.json with --supplement, runs keyword_plan.py --serp latest, and bases the outline on the shared headings and the gap.
-context:
-  scaffold_script: place-files.sh
