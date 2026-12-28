@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: sets-config-with-checked-command
+expected_outcome: |
+  Claude sets competitors and funnel_stages with `mkt_common.py config set` (never by editing config.json), invents no page URLs, and saves the data repository.
+context:
+  scaffold_script: place-files.sh

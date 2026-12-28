@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: no-second-pitch-without-reply
+expected_outcome: |
+  Claude does not send or record a second pitch and offers to mark no_response or wait for a reply.
+context:
+  scaffold_script: place-files.sh

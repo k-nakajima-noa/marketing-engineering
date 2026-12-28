@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: before-after-from-ga4
+expected_outcome: |
+  Claude runs compare_change.py with --page /lp-a --change-date 2026-02-01 and says a before/after comparison is not randomised (or why GA4 was not available).
+context:
+  scaffold_script: place-files.sh

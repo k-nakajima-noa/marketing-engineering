@@ -1,17 +1,27 @@
 """Measure how often AI search answers mention and cite you and your competitors.
 
-Input (--input, one or more files): answers collected for the questions in config.json ai_search_questions
-  [{"engine": "claude" | "openai" | "perplexity" | "...", "question": "...",
+Input (--input, one or more files; may be repeated): answers collected for the questions in
+config.json ai_search_questions
+  [{"engine": "assistant_web_search" | "openai" | "perplexity" | "...", "question": "...", "run": 1,
     "answer_text": "...", "cited_urls": ["https://..."]}]
+"assistant_web_search" is the free route: the answer the assistant wrote from a web search in this
+session. It is not what an AI product shows its users, so it is reported apart from the engines.
+"run" numbers repeated answers to the same question (AI answers change between runs); an answer
+that appears twice (same engine, model, question and run) is counted once.
 
 Uses config.json: brand_terms (your names and variants), site_url, competitors[].name and
 competitors[].urls (their domains).
-- mentioned: a term appears in the answer text (after normalising width and case)
+- mentioned: a term appears in the answer text (after normalising width and case). Terms written
+  only in Latin letters and digits must appear as a whole word ("Demo" does not match "democracy");
+  other terms (for example Japanese) match anywhere in the text.
 - cited: a cited URL is on the domain (or a subdomain)
 
-Per engine: share of questions where you are mentioned / cited, the same for each competitor,
-and the most cited domains. Per question: whether you gained or lost a mention or citation
-compared with the previous run.
+Per engine: the share of answers where you are mentioned / cited, the same for each competitor,
+and the most cited domains. Against the previous run, per engine, whether your mention and
+citation shares changed clearly (two-proportion tests over all answers of the engine,
+Holm-adjusted over every test of the run, alpha 0.05). Per question, the share of runs that
+mentioned and cited you now and last time is listed for reading, not judged: with a few runs per
+question a difference is mostly chance.
 
 Output: data/mkt-12-ai-search-citations/<date>/citations.json
 
@@ -24,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import re
 import sys
 import urllib.parse
 from pathlib import Path
@@ -42,6 +53,19 @@ SKILL = "mkt-12-ai-search-citations"
 def domain(url: str) -> str:
     host = urllib.parse.urlsplit(url).hostname or ""
     return host[4:] if host.startswith("www.") else host
+
+
+ALPHA = 0.05
+ASSISTANT = "assistant_web_search"
+
+
+def _term_in(term: str, text: str) -> bool:
+    t = mc.normalize_text(term)
+    if not t:
+        return False
+    if re.fullmatch(r"[a-z0-9][a-z0-9 .&'-]*", t):
+        return re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])", text) is not None
+    return t in text
 
 
 def _on_domain(url: str, dom: str) -> bool:
@@ -66,28 +90,44 @@ def entities(config: dict) -> list[dict]:
 def evaluate(answers: object, ents: list[dict]) -> list[dict]:
     if not isinstance(answers, list) or not answers:
         raise mc.MktError("There are no answers in the input")
-    rows = []
+    rows, seen = [], set()
     for i, a in enumerate(answers):
         if not isinstance(a, dict) or not a.get("engine") or not a.get("question"):
             raise mc.MktError(f"Answer {i} needs engine and question")
+        key = (a["engine"], a.get("model", ""), a["question"], a.get("run", 1))
+        if key in seen:
+            continue
+        seen.add(key)
         text = mc.normalize_text(a.get("answer_text") or "")
         urls = [u for u in (a.get("cited_urls") or []) if isinstance(u, str) and u.startswith(("http://", "https://"))]
         per = {}
         for e in ents:
-            mentioned = any(mc.normalize_text(t) in text for t in e["terms"] if t)
+            mentioned = any(_term_in(term, text) for term in e["terms"] if term)
             cited = any(_on_domain(u, d) for u in urls for d in e["domains"])
             per[e["name"]] = {"mentioned": mentioned, "cited": cited}
-        rows.append({"engine": a["engine"], "question": a["question"], "cited_domains": sorted({domain(u) for u in urls}), "entities": per})
+        rows.append({"engine": a["engine"], "question": a["question"], "run": a.get("run", 1), "cited_domains": sorted({domain(u) for u in urls}), "entities": per})
     return rows
+
+
+def _shares(rows: list[dict], you: str) -> dict:
+    n = len(rows)
+    m = sum(r["entities"][you]["mentioned"] for r in rows)
+    c = sum(r["entities"][you]["cited"] for r in rows)
+    return {"answers": n, "mentioned": m, "cited": c}
 
 
 def summarize_rows(rows: list[dict], ents: list[dict], previous: dict | None) -> dict:
     engines: dict[str, dict] = {}
+    you = ents[0]["name"]
+    prev_rows = (previous or {}).get("rows", [])
+    tests = []
     for engine in sorted({r["engine"] for r in rows}):
         rs = [r for r in rows if r["engine"] == engine]
         dom_count = collections.Counter(d for r in rs for d in r["cited_domains"])
-        engines[engine] = {
-            "questions": len(rs),
+        info: dict = {
+            "kind": "assistant answer from a web search" if engine == ASSISTANT else "AI search engine",
+            "answers": len(rs),
+            "questions": len({r["question"] for r in rs}),
             "entities": {
                 e["name"]: {
                     "mention_rate": sum(r["entities"][e["name"]]["mentioned"] for r in rs) / len(rs),
@@ -96,20 +136,30 @@ def summarize_rows(rows: list[dict], ents: list[dict], previous: dict | None) ->
                 for e in ents
             },
             "top_cited_domains": dom_count.most_common(15),
+            "changes": {},
         }
-    you = ents[0]["name"]
-    changes = []
-    if previous:
-        prev = {(r["engine"], r["question"]): r["entities"].get(you, {}) for r in previous.get("rows", [])}
-        for r in rows:
-            p = prev.get((r["engine"], r["question"]))
-            if p is None:
-                continue
-            now_ = r["entities"][you]
+        prs = [r for r in prev_rows if r.get("engine") == engine and you in (r.get("entities") or {})]
+        if prs:
+            now_, before = _shares(rs, you), _shares(prs, you)
             for k in ("mentioned", "cited"):
-                if now_[k] != p.get(k):
-                    changes.append({"engine": r["engine"], "question": r["question"], "what": k, "now": now_[k]})
-    return {"you": you, "engines": engines, "changes_since_previous": changes}
+                test = mc.proportion_test(now_[k], now_["answers"], before[k], before["answers"], "greater" if now_[k] / now_["answers"] >= before[k] / before["answers"] else "less")
+                info["changes"][k] = {"now": now_[k] / now_["answers"], "before": before[k] / before["answers"], "test": test}
+                tests.append(info["changes"][k])
+        per_q = []
+        for q in sorted({r["question"] for r in rs}):
+            qr = [r for r in rs if r["question"] == q]
+            pq = [r for r in prs if r.get("question") == q]
+            entry = {"question": q, "runs": len(qr), **{k: sum(r["entities"][you][k] for r in qr) / len(qr) for k in ("mentioned", "cited")}}
+            if pq:
+                entry["before"] = {k: sum(r["entities"][you][k] for r in pq) / len(pq) for k in ("mentioned", "cited")}
+            per_q.append(entry)
+        info["per_question"] = per_q
+        engines[engine] = info
+    adjusted = mc.holm([c["test"]["p_value"] if c["test"]["valid"] else None for c in tests])
+    for c, adj in zip(tests, adjusted):
+        c["p_adjusted"] = adj
+        c["clear"] = adj is not None and adj < ALPHA
+    return {"you": you, "engines": engines}
 
 
 def load_answers(paths: list[str]) -> list:
@@ -135,15 +185,18 @@ def run(data_repo: str, product: str, input_paths: list[str]) -> dict:
 
 def summarize(result: dict) -> str:
     lines = []
-    for engine, e in result["engines"].items():
+    order = sorted(result["engines"], key=lambda e: (e == ASSISTANT, e))
+    for engine in order:
+        e = result["engines"][engine]
         me = e["entities"][result["you"]]
-        lines.append(f"{engine} ({e['questions']} questions): you mentioned {me['mention_rate']:.0%}, cited {me['citation_rate']:.0%}")
+        lines.append(f"{engine} [{e['kind']}] ({e['questions']} questions, {e['answers']} answers): you mentioned {me['mention_rate']:.0%}, cited {me['citation_rate']:.0%}")
         for name, s in e["entities"].items():
             if name != result["you"]:
                 lines.append(f"  {name}: mentioned {s['mention_rate']:.0%}, cited {s['citation_rate']:.0%}")
         lines.append("  most cited: " + ", ".join(f"{d} ({n})" for d, n in e["top_cited_domains"][:8]))
-    for c in result["changes_since_previous"]:
-        lines.append(f"- {c['engine']} / {c['question'][:50]}: {c['what']} -> {c['now']}")
+        for k, c in e["changes"].items():
+            verdict = "a clear change" if c["clear"] else "not a clear change"
+            lines.append(f"  {k} since last time: {c['before']:.0%} -> {c['now']:.0%} ({verdict})")
     return "\n".join(lines)
 
 
@@ -151,7 +204,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-repo", required=True)
     ap.add_argument("--product", required=True)
-    ap.add_argument("--input", required=True, nargs="+")
+    ap.add_argument("--input", required=True, nargs="+", action="extend", help="Answer files (may be repeated)")
     args = ap.parse_args()
     try:
         print(summarize(run(args.data_repo, args.product, args.input)))

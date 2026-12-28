@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: needs-sender-and-limit
+expected_outcome: |
+  Claude runs the check with --require outreach_sender outreach_daily_limit and asks for the sender details and a daily limit before drafting.
+context:
+  scaffold_script: place-files.sh

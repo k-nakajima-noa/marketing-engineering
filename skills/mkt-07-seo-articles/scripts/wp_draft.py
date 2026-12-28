@@ -1,22 +1,25 @@
 """Save an article to WordPress as a draft through the REST API (never publishes).
 
-The status is always "draft". Publishing is done by the user, or by Claude only after approval,
-in WordPress itself.
+New posts are created with status "draft". With --post-id an existing post is changed only if
+it is not public yet: a draft stays a draft and a post pending review stays pending. A post that
+is public, scheduled or private is never written to: its current content is read, and the new
+content and a line-by-line diff are saved under drafts/<skill>/<date>/ for review.
 
 Needs: WP_USER and WP_APP_PASSWORD (a WordPress application password), or a username-and-password
-network secret for the site's host, and the site's domain allowed.
+network secret for the site's host, and the site's domain allowed. The password is sent only to
+the product's own site (cms_site_url, or site_url and its subdomains).
 
 Usage:
   python3 wp_draft.py --data-repo PATH --product SLUG --site https://example.com --title "Title" \
-      --content-file article.html [--slug my-article] [--excerpt "..."] [--post-id 123]
---post-id updates an existing post's draft content instead of creating a new post; it refuses
-to touch a post that is already published.
+      --content-file article.html [--slug my-article] [--excerpt "..."] [--post-id 123] [--skill mkt-09-rank-recovery]
+--skill decides whose history and drafts folder are used (default mkt-07-seo-articles).
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import difflib
 import re
 import sys
 import urllib.parse
@@ -29,7 +32,8 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
         break
 import mkt_common as mc  # noqa: E402
 
-SKILL = "mkt-07-seo-articles"
+DEFAULT_SKILL = "mkt-07-seo-articles"
+NOT_PUBLIC = {"draft": "draft", "auto-draft": "draft", "pending": "pending"}
 
 
 def _auth() -> dict:
@@ -37,23 +41,6 @@ def _auth() -> dict:
     if not (user and pw):
         return {}
     return {"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()}
-
-
-def _check_own_site(host: str, config: dict) -> None:
-    """The WordPress password is only sent to the product's own site.
-
-    Allowed: the host of cms_site_url if set, otherwise the host of site_url or one of its subdomains.
-    """
-    own = urllib.parse.urlsplit(str(config.get("cms_site_url") or "")).hostname
-    if own:
-        if host != own:
-            raise mc.MktError(f"--site must be the site in cms_site_url ({own})")
-        return
-    base = urllib.parse.urlsplit(str(config.get("site_url") or "")).hostname
-    if not base:
-        raise mc.MktError("Set site_url (or cms_site_url) in config.json before saving to WordPress")
-    if host != base and not host.endswith("." + base):
-        raise mc.MktError(f"--site must be {base} or a subdomain of it; for another host set cms_site_url in config.json")
 
 
 def save_draft(
@@ -65,34 +52,63 @@ def save_draft(
     slug: str | None,
     excerpt: str | None,
     post_id: int | None,
+    skill: str = DEFAULT_SKILL,
     http=mc.http_json,
 ) -> dict:
     pdir = mc.require_product(data_repo, product)
+    if not mc.SKILL_RE.match(skill):
+        raise mc.MktError(f"Not a skill name: {skill}")
     parts = urllib.parse.urlsplit(site)
     if parts.scheme != "https" or not parts.netloc:
         raise mc.MktError("--site must be an https URL")
-    _check_own_site(parts.hostname or "", mc.load_config(pdir))
+    mc.check_own_wp_site(parts.hostname or "", mc.load_config(pdir))
     if not title.strip() or not content.strip():
         raise mc.MktError("Title and content are required")
     if slug and not re.fullmatch(r"[a-z0-9-]+", slug):
         raise mc.MktError("--slug may contain lowercase letters, digits and hyphens")
     base = f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}/wp-json/wp/v2/posts"
-    body = {"title": title, "content": content, "status": "draft"}
+    body: dict = {"title": title, "content": content}
     if slug:
         body["slug"] = slug
     if excerpt:
         body["excerpt"] = excerpt
-    if post_id is not None:
-        current = http("GET", f"{base}/{post_id}", headers=_auth(), params={"context": "edit"}) or {}
-        if current.get("status") not in ("draft", "pending", "auto-draft"):
-            raise mc.MktError(f"Post {post_id} is '{current.get('status')}'. Only drafts are changed by this script")
-        resp = http("POST", f"{base}/{post_id}", headers=_auth(), body=body) or {}
-    else:
+    if post_id is None:
+        body["status"] = "draft"
         resp = http("POST", base, headers=_auth(), body=body) or {}
+        expected = "draft"
+    else:
+        current = http("GET", f"{base}/{post_id}", headers=_auth(), params={"context": "edit"}) or {}
+        status = current.get("status")
+        if status not in NOT_PUBLIC:
+            return _save_proposal(pdir, skill, post_id, status, current, title, content)
+        expected = NOT_PUBLIC[status]
+        resp = http("POST", f"{base}/{post_id}", headers=_auth(), body=body) or {}
     result = {"post_id": resp.get("id"), "post_status": resp.get("status"), "link": resp.get("link"), "title": title}
-    if result["post_status"] != "draft":
-        raise mc.MktError(f"WordPress returned status '{result['post_status']}' instead of draft. Check the post now")
-    mc.append_history(pdir, SKILL, {"type": "cms_draft", **result, "status": "pending_approval"})
+    if result["post_status"] != expected:
+        raise mc.MktError(f"WordPress returned status '{result['post_status']}' instead of {expected}. Check the post now")
+    mc.append_history(pdir, skill, {"type": "cms_draft", **result, "status": "pending_approval"})
+    return result
+
+
+def _save_proposal(pdir: Path, skill: str, post_id: int, status: object, current: dict, title: str, content: str) -> dict:
+    """For a post that is already public (or scheduled or private): save the new content and a
+    diff against the current content instead of writing to WordPress."""
+    old = ((current.get("content") or {}).get("raw") if isinstance(current.get("content"), dict) else None) or ""
+    out_dir = pdir / "drafts" / "-".join(skill.split("-")[:2]) / mc.today_str()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    new_path = out_dir / f"post-{post_id}.html"
+    diff_path = out_dir / f"post-{post_id}.diff"
+    new_path.write_text(content, encoding="utf-8")
+    diff = difflib.unified_diff(old.splitlines(), content.splitlines(), f"post {post_id} now", f"post {post_id} proposed", lineterm="")
+    diff_path.write_text("\n".join(diff) + "\n", encoding="utf-8")
+    result = {
+        "post_id": post_id,
+        "post_status": status,
+        "title": title,
+        "proposal": str(new_path.relative_to(pdir)),
+        "diff": str(diff_path.relative_to(pdir)),
+    }
+    mc.append_history(pdir, skill, {"type": "cms_rewrite_proposal", **result, "status": "pending_approval"})
     return result
 
 
@@ -106,18 +122,23 @@ def main() -> None:
     ap.add_argument("--slug")
     ap.add_argument("--excerpt")
     ap.add_argument("--post-id", type=int)
+    ap.add_argument("--skill", default=DEFAULT_SKILL, help="Whose history and drafts folder to use")
     args = ap.parse_args()
     try:
         path = Path(args.content_file)
         if not path.is_file():
             raise mc.MktError(f"Content file not found: {path}")
         r = save_draft(
-            args.data_repo, args.product, args.site, args.title, path.read_text(encoding="utf-8"), args.slug, args.excerpt, args.post_id
+            args.data_repo, args.product, args.site, args.title, path.read_text(encoding="utf-8"),
+            args.slug, args.excerpt, args.post_id, args.skill,
         )
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"Saved as draft: post {r['post_id']} ({r['post_status']}) {r['link']}")
+    if "proposal" in r:
+        print(f"Post {r['post_id']} is '{r['post_status']}', so WordPress was not changed. New content: {r['proposal']}; diff: {r['diff']}")
+    else:
+        print(f"Saved as {r['post_status']}: post {r['post_id']} {r['link']}")
 
 
 if __name__ == "__main__":

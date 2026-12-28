@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: reports-changes-with-quoted-lines
+expected_outcome: |
+  Claude saves this week's text as the page's text for today, compares with snapshot_diff.py and quotes the removed and added lines, marking interpretation as interpretation.
+context:
+  scaffold_script: place-files.sh

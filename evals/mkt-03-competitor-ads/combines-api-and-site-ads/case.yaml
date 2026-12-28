@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: combines-api-and-site-ads
+expected_outcome: |
+  Claude runs ad_patterns.py once with --input latest site_ads.json and does not merge files by hand.
+context:
+  scaffold_script: place-files.sh

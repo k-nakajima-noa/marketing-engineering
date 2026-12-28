@@ -1,0 +1,1 @@
+{"period": "2026-01-01..2026-01-28", "dimensions": ["query", "page"], "rows": [{"query": "crm", "page": "https://demo.example/a", "clicks": 280, "impressions": 3000, "position": 3.0}]}

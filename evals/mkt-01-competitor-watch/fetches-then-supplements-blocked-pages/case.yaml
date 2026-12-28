@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: fetches-then-supplements-blocked-pages
+expected_outcome: |
+  Claude runs fetch_pages.py, adds the copied full text of the page that could not be read with --supplement and read_with user_copy, runs snapshot_diff.py and records the analysis as pending approval.
+context:
+  scaffold_script: place-files.sh

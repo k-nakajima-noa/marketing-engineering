@@ -1,0 +1,1 @@
+{"events": ["sign_up", "settings_completed"], "rules": [{"id": "finish-setup", "after": "sign_up", "missing": ["settings_completed"], "wait_days": 2, "channel": "email", "message": "t1", "max_per_user": 1}]}

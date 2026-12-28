@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: drafts-individual-message
+expected_outcome: |
+  Claude adds the lead and drafts one individual message with outreach.py, then shows it and asks for approval; nothing is sent.
+context:
+  scaffold_script: place-files.sh

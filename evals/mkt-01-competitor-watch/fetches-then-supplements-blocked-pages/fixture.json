@@ -1,0 +1,13 @@
+{
+  "config": {
+    "competitors": [
+      {
+        "name": "Acme",
+        "urls": {
+          "pricing": "https://acme.example/pricing"
+        },
+        "aliases": []
+      }
+    ]
+  }
+}

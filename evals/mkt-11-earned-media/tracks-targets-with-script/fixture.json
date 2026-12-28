@@ -1,0 +1,21 @@
+{
+  "config": {
+    "competitors": [
+      {
+        "name": "Acme",
+        "urls": {
+          "pricing": "https://acme.example/pricing",
+          "releases": "https://acme.example/releases"
+        },
+        "aliases": []
+      },
+      {
+        "name": "Beta",
+        "urls": {
+          "top": "https://beta.example"
+        },
+        "aliases": []
+      }
+    ]
+  }
+}

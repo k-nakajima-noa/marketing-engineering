@@ -50,7 +50,7 @@ def _path(pdir: Path) -> Path:
 
 def load(pdir: Path) -> list[dict]:
     p = _path(pdir)
-    return mc.read_json(p) if p.is_file() else []
+    return mc.read_state(p) if p.is_file() else []
 
 
 def save(pdir: Path, leads: list[dict]) -> None:
@@ -80,6 +80,7 @@ def add(pdir: Path, items: object) -> dict:
     leads = load(pdir)
     domains = {_domain(lead["url"]) for lead in leads}
     added = skipped = 0
+    new = []
     for i, it in enumerate(items):
         if not isinstance(it, dict) or not it.get("company") or not str(it.get("url", "")).startswith(("http://", "https://")):
             raise mc.MktError(f"Lead {i} needs company and an http(s) url")
@@ -96,9 +97,10 @@ def add(pdir: Path, items: object) -> dict:
         lead.update({"id": f"L{len(leads) + 1:04d}", "status": "found", "events": [], "draft": None})
         _event(lead, "found")
         leads.append(lead)
+        new.append({"id": lead["id"], "company": lead["company"]})
         added += 1
     save(pdir, leads)
-    return {"added": added, "skipped_duplicates": skipped}
+    return {"added": added, "skipped_duplicates": skipped, "leads": new}
 
 
 def draft(pdir: Path, lead_id: str, subject: str, body: str) -> dict:
@@ -204,6 +206,8 @@ def main() -> None:
                 raise mc.MktError("add needs --input")
             r = add(pdir, mc.read_input(args.input))
             print(f"Added {r['added']}, skipped {r['skipped_duplicates']} duplicates")
+            for lead in r["leads"]:
+                print(f"- {lead['id']}: {lead['company']}")  # the ID that draft, sent and update take
         elif args.action == "draft":
             if not args.lead or not args.body_file:
                 raise mc.MktError("draft needs --lead, --subject and --body-file")

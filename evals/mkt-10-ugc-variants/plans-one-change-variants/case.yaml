@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: plans-one-change-variants
+expected_outcome: |
+  Claude runs variant_matrix.py with plan_input.json; each variant changes one element; it reports the views each variant needs before it is judged.
+context:
+  scaffold_script: place-files.sh

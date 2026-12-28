@@ -4,7 +4,10 @@ Only the status of existing ads changes (PAUSED or ACTIVE). Budgets, bids and ta
 are never touched, so the swap does not raise spending. Resuming an ad makes it spend
 within its ad set's existing budget.
 
-Every change is recorded in history/mkt-04-ad-rotation.jsonl.
+Each change must be confirmed by Meta ("success": true); then the ad's delivery status
+(effective_status, which includes a paused ad set or campaign above it) is read and printed,
+so an ad that was set to ACTIVE but does not deliver is visible. Every change is recorded in
+history/mkt-04-ad-rotation.jsonl.
 
 Usage:
   python3 set_meta_ad_status.py --data-repo PATH --product SLUG --api-version v25.0 \
@@ -53,8 +56,12 @@ def apply(
     try:
         for status, ids in (("PAUSED", pause), ("ACTIVE", resume)):
             for aid in ids:
-                http("POST", f"https://graph.facebook.com/{api_version}/{aid}", headers=mc.meta_auth(), params={"status": status})
-                done.append({"ad_id": aid, "status": status})
+                resp = http("POST", f"https://graph.facebook.com/{api_version}/{aid}", headers=mc.meta_auth(), params={"status": status})
+                if not (isinstance(resp, dict) and resp.get("success") is True):
+                    raise mc.MktError(f"Meta did not confirm the change of ad {aid} (answer: {str(resp)[:200]})")
+                now_ = http("GET", f"https://graph.facebook.com/{api_version}/{aid}", headers=mc.meta_auth(),
+                            params={"fields": "status,effective_status"}) or {}
+                done.append({"ad_id": aid, "status": status, "effective_status": now_.get("effective_status")})
     finally:
         if done:
             mc.append_history(pdir, SKILL, {"type": "status_change", "changes": done, "approved": approved, "status": "applied"})
@@ -76,7 +83,9 @@ def main() -> None:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
     for d in done:
-        print(f"{d['ad_id']}: {d['status']}")
+        eff = d["effective_status"]
+        note = "" if eff == d["status"] else f" (delivery status {eff}: {'a paused ad set or campaign above it stops delivery' if eff in ('ADSET_PAUSED', 'CAMPAIGN_PAUSED') else 'check it in Ads Manager'})"
+        print(f"{d['ad_id']}: {d['status']}{note}")
 
 
 if __name__ == "__main__":

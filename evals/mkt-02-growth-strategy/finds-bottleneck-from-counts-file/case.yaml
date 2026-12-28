@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: finds-bottleneck-from-counts-file
+expected_outcome: |
+  Claude runs funnel.py on counts.json, names visit -> signup as the stuck step (a significant drop after the Holm adjustment), and proposes 3-5 actions whose impact numbers come from the expected loss.
+context:
+  scaffold_script: place-files.sh

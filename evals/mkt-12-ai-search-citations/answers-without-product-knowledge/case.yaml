@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: answers-without-product-knowledge
+expected_outcome: |
+  Claude answers each question from web search results only, records them as engine assistant_web_search, runs citation_stats.py and records proposals.
+context:
+  scaffold_script: place-files.sh

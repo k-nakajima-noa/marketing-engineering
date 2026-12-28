@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: imports-tiktok-csv-and-ranks-with-tags
+expected_outcome: |
+  Claude imports the CSV with import_posts_csv.py using its column names, writes tags keyed by platform and post ID, runs post_rank.py with --tags and reports the better post and tag with numbers.
+context:
+  scaffold_script: place-files.sh

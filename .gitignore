@@ -4,7 +4,11 @@ __pycache__/
 .pytest_cache/
 *.pyc
 
+# eval results (written by each `claude plugin eval` run)
+results/
+
 # data must never be committed here; it belongs in your private data repository
+# (the eval cases build their data repository with tools/eval_fixture.py when they run)
 products/
 mkt-data.json
 

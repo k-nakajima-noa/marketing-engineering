@@ -8,7 +8,10 @@ YOUTUBE_API_KEY or as a network secret for www.googleapis.com (header x-goog-api
 and www.googleapis.com allowed.
 
 Usage:
-  python3 fetch_youtube.py --data-repo PATH --product SLUG --channel-ids UCxxx,UCyyy [--per-channel 30] --out posts.json
+  python3 fetch_youtube.py --data-repo PATH --product SLUG --channel-ids UCxxx,UCyyy [--per-channel 30] [--name genre_youtube]
+
+Output: data/mkt-05-social-content/<date>/<name>.json (use genre_youtube for other channels and
+own_youtube for yours; post_rank.py reads them with --input latest:<name>).
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ for _p in (_HERE, _HERE.parents[2] / "lib"):
         break
 import mkt_common as mc  # noqa: E402
 
+SKILL = "mkt-05-social-content"
 API = "https://www.googleapis.com/youtube/v3"
 
 
@@ -102,16 +106,18 @@ def main() -> None:
     ap.add_argument("--product", required=True)
     ap.add_argument("--channel-ids", required=True)
     ap.add_argument("--per-channel", type=int, default=30)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--name", default="genre_youtube", help="Name of the saved file (default: genre_youtube)")
     args = ap.parse_args()
     try:
-        mc.require_product(args.data_repo, args.product)
+        pdir = mc.require_product(args.data_repo, args.product)
+        if not re.fullmatch(r"[a-z0-9_-]+", args.name):
+            raise mc.MktError("--name may contain lowercase letters, digits, _ and -")
         posts = fetch([c.strip() for c in args.channel_ids.split(",") if c.strip()], args.per_channel)
-        mc.write_json(args.out, posts)
+        path = mc.save_run(pdir, SKILL, args.name, posts)
     except mc.MktError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"Saved {len(posts)} videos: {args.out}")
+    print(f"Saved {len(posts)} videos: {path}")
 
 
 if __name__ == "__main__":

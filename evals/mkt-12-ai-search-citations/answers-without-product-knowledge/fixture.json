@@ -1,0 +1,28 @@
+{
+  "config": {
+    "ai_search_questions": [
+      "小さなクリニック向けの予約リマインドができるCRMは？"
+    ],
+    "brand_terms": [
+      "Demo"
+    ],
+    "site_url": "https://demo.example",
+    "competitors": [
+      {
+        "name": "Acme",
+        "urls": {
+          "pricing": "https://acme.example/pricing",
+          "releases": "https://acme.example/releases"
+        },
+        "aliases": []
+      },
+      {
+        "name": "Beta",
+        "urls": {
+          "top": "https://beta.example"
+        },
+        "aliases": []
+      }
+    ]
+  }
+}

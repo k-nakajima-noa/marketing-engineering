@@ -1,0 +1,11 @@
+{
+  "config": {
+    "outreach_sender": {
+      "name": "Taro",
+      "organization": "DemoCo",
+      "contact": "hello@demo.example",
+      "optout_text": "ご不要でしたらお知らせください。"
+    },
+    "outreach_daily_limit": 5
+  }
+}

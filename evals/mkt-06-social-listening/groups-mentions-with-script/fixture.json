@@ -1,0 +1,8 @@
+{
+  "config": {
+    "listening_queries": [
+      "クリニック 予約 リマインド",
+      "Acme 料金"
+    ]
+  }
+}

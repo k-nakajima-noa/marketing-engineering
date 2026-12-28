@@ -1,0 +1,41 @@
+{
+  "config": {
+    "site_url": "https://demo.example",
+    "gsc_property": "sc-domain:demo.example"
+  },
+  "runs": [
+    {
+      "skill": "mkt-08-programmatic-seo",
+      "name": "manifest",
+      "date": "2025-10-20",
+      "data": {
+        "output_dir": "drafts/mkt-08/2025-10-20/pages",
+        "pages": [
+          {
+            "slug": "crm-for-dentists",
+            "theme": "industry",
+            "visible_chars": 1800,
+            "data_share": 0.62
+          },
+          {
+            "slug": "crm-for-clinics",
+            "theme": "industry",
+            "visible_chars": 1650,
+            "data_share": 0.58
+          }
+        ]
+      }
+    }
+  ],
+  "history": [
+    {
+      "skill": "mkt-08-programmatic-seo",
+      "type": "published",
+      "status": "applied",
+      "fields": {
+        "date": "2025-10-25",
+        "slugs": "crm-for-dentists,crm-for-clinics"
+      }
+    }
+  ]
+}

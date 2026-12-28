@@ -1,0 +1,41 @@
+{
+  "config": {
+    "competitors": [
+      {
+        "name": "Acme",
+        "urls": {
+          "pricing": "https://acme.example/pricing",
+          "releases": "https://acme.example/releases"
+        },
+        "aliases": []
+      },
+      {
+        "name": "Beta",
+        "urls": {
+          "top": "https://beta.example"
+        },
+        "aliases": []
+      }
+    ]
+  },
+  "today_runs": [
+    {
+      "skill": "mkt-03-competitor-ads",
+      "name": "ads_api",
+      "data": [
+        {
+          "advertiser": "Acme",
+          "ad_id": "11",
+          "text": "予約の自動リマインドで来院率アップ",
+          "start_date": "2025-12-01",
+          "end_date": null,
+          "platforms": [
+            "facebook"
+          ],
+          "url": "https://www.facebook.com/ads/library/?id=11",
+          "source": "ads_archive_api"
+        }
+      ]
+    }
+  ]
+}

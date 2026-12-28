@@ -1,0 +1,15 @@
+{
+  "config": {
+    "funnel_stages": [
+      "visit",
+      "signup",
+      "pay"
+    ],
+    "funnel_ga4_events": {
+      "visit": "session_start",
+      "signup": "sign_up",
+      "pay": "purchase"
+    },
+    "ga4_property_id": "123456789"
+  }
+}
