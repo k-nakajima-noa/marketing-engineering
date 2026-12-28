@@ -64,19 +64,65 @@
 2. Claude に「<プロダクト名> のマーケティングを mkt-00 で準備して」と頼みます。データ用リポジトリの印を作り、`products/<slug>/` を作成し、既存の情報（サイト、`docs/PROJECT.md` など）を読んだうえで、足りない項目だけを質問します。
 3. あとは各スキルを頼みます（例:「<プロダクト名> の競合監視をして」）。
 
+## スキルごとにできることと必要なもの
+
+多くのことは、設定なしで使えます。画面から書き出したファイルや、コピーした本文を Claude に渡すだけです。認証情報が要るのは、自動で取りたいものだけです。スキルを使い始めると、Claude が、今できることと、それ以外のことに必要な設定（何を、どこに、どの権限で入れるか、どのドメインを許可するか）を案内します（`mkt_common.py setup --data-repo <path> --product <slug> --skill <スキル名>`。`--probe` を付けると、無料の読み取りを1回ずつ行ってつながるかを確かめます）。キーをチャットで聞くことはありません。
+
+<!-- BEGIN SKILL SETUP (generated from SKILL_SETUP in lib/mkt_common.py by tools/sync.py; do not edit here) -->
+| スキル | できること | 必要なもの |
+|---|---|---|
+| `mkt-01-competitor-watch` | ブラウザでコピーした本文から、競合のページの変化を調べる | 設定: `competitors` |
+| `mkt-01-competitor-watch` | 競合のページを自動で読む | 設定: `competitors`<br>許可するドメイン: 競合のサイト |
+| `mkt-01-competitor-watch` | 競合の X の投稿を集める | 認証情報: X API (paid)<br>許可するドメイン: `api.x.com`<br>有料：依頼して金額を承認したときだけ |
+| `mkt-02-growth-strategy` | ファイルに書き出した段階ごとの人数から、詰まっている段階を見つける | 設定: `funnel_stages` |
+| `mkt-02-growth-strategy` | GA4 からファネルを読む | 設定: `funnel_stages`、`ga4_property_id`、`funnel_ga4_events`<br>認証情報: Search Console / GA4 / Google Ads (OAuth)<br>許可するドメイン: `analyticsdata.googleapis.com`、`oauth2.googleapis.com` |
+| `mkt-03-competitor-ads` | 広告ライブラリのサイトからコピーした広告を分析する | 設定: `competitors` |
+| `mkt-03-competitor-ads` | Meta 広告ライブラリ API から広告を取る | 設定: `competitors`<br>認証情報: Meta ads, Ad Library, Instagram (Facebook Login)<br>許可するドメイン: `graph.facebook.com` |
+| `mkt-04-ad-rotation` | 広告管理画面から書き出した CSV で、効果が落ちた広告を見つける | 設定は不要 |
+| `mkt-04-ad-rotation` | Meta 広告の数字を自動で取る | 設定: `ad_accounts.meta`<br>認証情報: Meta ads, Ad Library, Instagram (Facebook Login)<br>許可するドメイン: `graph.facebook.com` |
+| `mkt-04-ad-rotation` | Google 広告の数字を自動で取る | 設定: `ad_accounts.google_ads`<br>認証情報: Search Console / GA4 / Google Ads (OAuth)、Google Ads developer token<br>許可するドメイン: `googleads.googleapis.com`、`oauth2.googleapis.com` |
+| `mkt-04-ad-rotation` | 承認した Meta 広告を停止・再開する | 設定: `ad_accounts.meta`<br>認証情報: Meta ads, Ad Library, Instagram (Facebook Login)<br>許可するドメイン: `graph.facebook.com` |
+| `mkt-05-social-content` | 分析画面から書き出した CSV で、自分の投稿を順位付けする | 設定は不要 |
+| `mkt-05-social-content` | YouTube の動画と数字を取る | 認証情報: YouTube Data API<br>許可するドメイン: `www.googleapis.com` |
+| `mkt-05-social-content` | 自分の Instagram の投稿のインサイトを取る | 設定: `social_accounts.instagram`<br>認証情報: Meta ads, Ad Library, Instagram (Facebook Login)<br>許可するドメイン: `graph.facebook.com` |
+| `mkt-05-social-content` | X の投稿を集める | 認証情報: X API (paid)<br>許可するドメイン: `api.x.com`<br>有料：依頼して金額を承認したときだけ |
+| `mkt-06-social-listening` | Web 検索で見つけた声や、コピーした声をグループに分ける | 設定: `listening_queries` |
+| `mkt-06-social-listening` | X から声を集める | 設定: `listening_queries`<br>認証情報: X API (paid)<br>許可するドメイン: `api.x.com`<br>有料：依頼して金額を承認したときだけ |
+| `mkt-07-seo-articles` | コピーした検索上位ページの見出しから、記事を計画して書く | 設定: `site_url`、`language` |
+| `mkt-07-seo-articles` | 検索上位のページと自社のサイトマップを自動で読む | 設定: `site_url`<br>許可するドメイン: 自社サイト |
+| `mkt-07-seo-articles` | Search Console の検索語を使う | 設定: `gsc_property`<br>認証情報: Search Console / GA4 / Google Ads (OAuth)<br>許可するドメイン: `searchconsole.googleapis.com`、`oauth2.googleapis.com` |
+| `mkt-07-seo-articles` | 記事を WordPress に下書きとして保存する | 設定: `site_url`<br>認証情報: WordPress (application password)<br>許可するドメイン: 自社の WordPress のサイト |
+| `mkt-08-programmatic-seo` | データとひな形からページを作る | 設定は不要 |
+| `mkt-08-programmatic-seo` | Search Console でテーマごとの成果を測る | 設定: `site_url`、`gsc_property`<br>認証情報: Search Console / GA4 / Google Ads (OAuth)<br>許可するドメイン: `searchconsole.googleapis.com`、`oauth2.googleapis.com`、自社サイト |
+| `mkt-09-rank-recovery` | ファイルに書き出した Search Console のデータから、順位が落ちたページを見つける | 設定は不要 |
+| `mkt-09-rank-recovery` | Search Console から順位の低下と回復を調べる | 設定: `gsc_property`<br>認証情報: Search Console / GA4 / Google Ads (OAuth)<br>許可するドメイン: `searchconsole.googleapis.com`、`oauth2.googleapis.com`、自社サイト |
+| `mkt-09-rank-recovery` | 書き直しを WordPress 向けの提案として保存する | 設定: `site_url`<br>認証情報: WordPress (application password)<br>許可するドメイン: 自社の WordPress のサイト |
+| `mkt-10-ugc-variants` | 1か所だけ変えた動画の案を計画し、結果を比べる | 設定は不要 |
+| `mkt-10-ugc-variants` | 編集した動画を書き出す | インストール: `ffmpeg`、`ffprobe` |
+| `mkt-11-earned-media` | 掲載先を管理し、依頼を1件ずつ用意する | 設定: `competitors` |
+| `mkt-12-ai-search-citations` | Claude が Web 検索から書いた回答で、言及と引用を測る | 設定: `ai_search_questions`、`brand_terms` |
+| `mkt-12-ai-search-citations` | OpenAI のモデルに Web 検索付きで質問する | 設定: `ai_search_questions`、`brand_terms`<br>認証情報: OpenAI (paid)<br>許可するドメイン: `api.openai.com`<br>有料：依頼して金額を承認したときだけ |
+| `mkt-12-ai-search-citations` | Perplexity に質問する | 設定: `ai_search_questions`、`brand_terms`<br>認証情報: Perplexity (paid)<br>許可するドメイン: `api.perplexity.ai`<br>有料：依頼して金額を承認したときだけ |
+| `mkt-13-cvr-improvement` | ファイルの数字から、A/B テストや変更前後を判定する | 設定は不要 |
+| `mkt-13-cvr-improvement` | GA4 から、ランディングページの離脱と変更前後を調べる | 設定: `funnel_stages`、`ga4_property_id`、`funnel_ga4_events`<br>認証情報: Search Console / GA4 / Google Ads (OAuth)<br>許可するドメイン: `analyticsdata.googleapis.com`、`oauth2.googleapis.com` |
+| `mkt-13-cvr-improvement` | 訪問者が検索した言葉を見る（Search Console） | 設定: `gsc_property`<br>認証情報: Search Console / GA4 / Google Ads (OAuth)<br>許可するドメイン: `searchconsole.googleapis.com`、`oauth2.googleapis.com` |
+| `mkt-14-outreach` | 見込み客を管理し、1社ずつ個別の文面を下書きする | 設定: `outreach_sender`、`outreach_daily_limit` |
+| `mkt-15-lifecycle` | 案内のルールを確かめ、届く人数を試算し、問い合わせをグループに分ける | 設定: `funnel_stages` |
+<!-- END SKILL SETUP -->
+
 ## 通信先
 
 スクリプトが通信するのは次のホストだけです。使うスキルに必要なものだけを許可してください。Claude アプリ、Claude Code のクラウド環境、手元の Claude Code それぞれでの許可手順は、各 `SKILL.md` の共通ルールに書いてあります。Claude Code のクラウド環境では、`*.googleapis.com` は最初から許可リストに入っています。また、ネットワークシークレットを登録したホストには、許可リストになくても接続できます。
 
 | ホスト | 使うスキル |
 |---|---|
-| `searchconsole.googleapis.com`、`analyticsdata.googleapis.com`、`oauth2.googleapis.com` | Search Console と GA4（02・07・08・09・13） |
+| `searchconsole.googleapis.com`、`analyticsdata.googleapis.com`、`oauth2.googleapis.com` | Search Console と GA4（02・07・08・09・13）。`oauth2.googleapis.com` は Google 広告（04）でも使います |
 | `googleads.googleapis.com` | Google 広告（04） |
 | `www.googleapis.com` | YouTube（05） |
 | `graph.facebook.com`（`graph.instagram.com`） | Meta 広告ライブラリ、Meta 広告のレポートと配信状態、Instagram インサイト（03・04・05） |
 | `api.x.com` | X API。有料の経路のみ（01・05・06） |
 | `api.openai.com`、`api.perplexity.ai` | 12 の有料の経路 |
-| 自社の WordPress のドメイン | 07 の下書き保存 |
+| 自社の WordPress のドメイン | 07 の下書き保存と、09 の書き直しの提案 |
 | 調べる対象の公開Webページ（競合のページ、検索上位のページ、自社サイトとサイトマップ） | 01・07・08・09。公開されているアドレスだけを読み、robots.txt に従い（転送先でも確かめます）、同じサイトには1秒以上あけて1ページずつ読みます。robots.txt で拒否されたページは、利用者がブラウザでコピーした本文だけを、届かなかったページは利用者のコピーか Claude の Web 取得ツールで読んだ内容を、`--supplement` で加えます |
 
 ## 認証情報

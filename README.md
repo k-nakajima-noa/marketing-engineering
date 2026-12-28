@@ -64,19 +64,65 @@ Copy the folders under `skills/` to `~/.claude/skills/`.
 2. Ask Claude: "Set up marketing for <product> with mkt-00". It marks the data repository, creates `products/<slug>/`, reads what already exists (your site, `docs/PROJECT.md`...) and asks only for what is missing.
 3. Then ask for any skill, for example "Run competitor watch for <product>".
 
+## What each skill can do and what it needs
+
+Most things work with no setting at all: you hand Claude a file you exported or text you copied. A credential is only needed for what should be fetched automatically. When a skill starts, Claude tells you what works now and, for the rest, exactly what to set, where, with which permission, and which domains to allow (`mkt_common.py setup --data-repo <path> --product <slug> --skill <skill>`; add `--probe` to test the connections with one free read-only request each). It never asks for a key in chat.
+
+<!-- BEGIN SKILL SETUP (generated from SKILL_SETUP in lib/mkt_common.py by tools/sync.py; do not edit here) -->
+| Skill | What it can do | What it needs |
+|---|---|---|
+| `mkt-01-competitor-watch` | Compare competitors' pages from text you copy in your browser | settings: `competitors` |
+| `mkt-01-competitor-watch` | Read competitors' pages automatically | settings: `competitors`<br>domains to allow: the competitors' sites |
+| `mkt-01-competitor-watch` | Collect a competitor's X posts | credential: X API (paid)<br>domains to allow: `api.x.com`<br>Paid: only when you ask and approve an amount |
+| `mkt-02-growth-strategy` | Find the stuck step from stage counts you export to a file | settings: `funnel_stages` |
+| `mkt-02-growth-strategy` | Read the funnel from GA4 | settings: `funnel_stages`, `ga4_property_id`, `funnel_ga4_events`<br>credential: Search Console / GA4 / Google Ads (OAuth)<br>domains to allow: `analyticsdata.googleapis.com`, `oauth2.googleapis.com` |
+| `mkt-03-competitor-ads` | Analyse ads you copy from the Ad Library website | settings: `competitors` |
+| `mkt-03-competitor-ads` | Fetch ads from the Meta Ad Library API | settings: `competitors`<br>credential: Meta ads, Ad Library, Instagram (Facebook Login)<br>domains to allow: `graph.facebook.com` |
+| `mkt-04-ad-rotation` | Find tired ads from CSV exports of any ads manager | Nothing to set |
+| `mkt-04-ad-rotation` | Fetch Meta ads numbers | settings: `ad_accounts.meta`<br>credential: Meta ads, Ad Library, Instagram (Facebook Login)<br>domains to allow: `graph.facebook.com` |
+| `mkt-04-ad-rotation` | Fetch Google Ads numbers | settings: `ad_accounts.google_ads`<br>credential: Search Console / GA4 / Google Ads (OAuth), Google Ads developer token<br>domains to allow: `googleads.googleapis.com`, `oauth2.googleapis.com` |
+| `mkt-04-ad-rotation` | Pause and resume the Meta ads you approve | settings: `ad_accounts.meta`<br>credential: Meta ads, Ad Library, Instagram (Facebook Login)<br>domains to allow: `graph.facebook.com` |
+| `mkt-05-social-content` | Rank your posts from CSV analytics exports | Nothing to set |
+| `mkt-05-social-content` | Fetch YouTube videos and their numbers | credential: YouTube Data API<br>domains to allow: `www.googleapis.com` |
+| `mkt-05-social-content` | Fetch your Instagram posts' insights | settings: `social_accounts.instagram`<br>credential: Meta ads, Ad Library, Instagram (Facebook Login)<br>domains to allow: `graph.facebook.com` |
+| `mkt-05-social-content` | Collect posts from X | credential: X API (paid)<br>domains to allow: `api.x.com`<br>Paid: only when you ask and approve an amount |
+| `mkt-06-social-listening` | Group what people say from mentions found by web search or copied by you | settings: `listening_queries` |
+| `mkt-06-social-listening` | Collect mentions from X | settings: `listening_queries`<br>credential: X API (paid)<br>domains to allow: `api.x.com`<br>Paid: only when you ask and approve an amount |
+| `mkt-07-seo-articles` | Plan and write articles from ranking pages' headings you copy | settings: `site_url`, `language` |
+| `mkt-07-seo-articles` | Read ranking pages and your sitemap automatically | settings: `site_url`<br>domains to allow: your site |
+| `mkt-07-seo-articles` | Use your Search Console queries | settings: `gsc_property`<br>credential: Search Console / GA4 / Google Ads (OAuth)<br>domains to allow: `searchconsole.googleapis.com`, `oauth2.googleapis.com` |
+| `mkt-07-seo-articles` | Save articles to WordPress as drafts | settings: `site_url`<br>credential: WordPress (application password)<br>domains to allow: your WordPress site |
+| `mkt-08-programmatic-seo` | Generate pages from your data and template | Nothing to set |
+| `mkt-08-programmatic-seo` | Measure the themes with Search Console | settings: `site_url`, `gsc_property`<br>credential: Search Console / GA4 / Google Ads (OAuth)<br>domains to allow: `searchconsole.googleapis.com`, `oauth2.googleapis.com`, your site |
+| `mkt-09-rank-recovery` | Find pages that lost ranking from Search Console data you export to files | Nothing to set |
+| `mkt-09-rank-recovery` | Detect drops and check recoveries from Search Console | settings: `gsc_property`<br>credential: Search Console / GA4 / Google Ads (OAuth)<br>domains to allow: `searchconsole.googleapis.com`, `oauth2.googleapis.com`, your site |
+| `mkt-09-rank-recovery` | Save rewrites to WordPress as proposals | settings: `site_url`<br>credential: WordPress (application password)<br>domains to allow: your WordPress site |
+| `mkt-10-ugc-variants` | Plan one-change variants and compare their results | Nothing to set |
+| `mkt-10-ugc-variants` | Make the edited videos | installed: `ffmpeg`, `ffprobe` |
+| `mkt-11-earned-media` | Track outlets and prepare one request at a time | settings: `competitors` |
+| `mkt-12-ai-search-citations` | Measure mentions and citations from answers Claude writes from a web search | settings: `ai_search_questions`, `brand_terms` |
+| `mkt-12-ai-search-citations` | Ask OpenAI's model with web search | settings: `ai_search_questions`, `brand_terms`<br>credential: OpenAI (paid)<br>domains to allow: `api.openai.com`<br>Paid: only when you ask and approve an amount |
+| `mkt-12-ai-search-citations` | Ask Perplexity | settings: `ai_search_questions`, `brand_terms`<br>credential: Perplexity (paid)<br>domains to allow: `api.perplexity.ai`<br>Paid: only when you ask and approve an amount |
+| `mkt-13-cvr-improvement` | Judge an A/B test or before/after numbers from a file | Nothing to set |
+| `mkt-13-cvr-improvement` | Find landing-page drop-off and compare before/after from GA4 | settings: `funnel_stages`, `ga4_property_id`, `funnel_ga4_events`<br>credential: Search Console / GA4 / Google Ads (OAuth)<br>domains to allow: `analyticsdata.googleapis.com`, `oauth2.googleapis.com` |
+| `mkt-13-cvr-improvement` | See what visitors searched for (Search Console) | settings: `gsc_property`<br>credential: Search Console / GA4 / Google Ads (OAuth)<br>domains to allow: `searchconsole.googleapis.com`, `oauth2.googleapis.com` |
+| `mkt-14-outreach` | Track leads and draft one individual message each | settings: `outreach_sender`, `outreach_daily_limit` |
+| `mkt-15-lifecycle` | Check guidance rules, size who they reach, group support messages | settings: `funnel_stages` |
+<!-- END SKILL SETUP -->
+
 ## Network access
 
 Scripts call these hosts. Allow them only when you use the skill (see the common rules in each `SKILL.md` for the steps in the Claude app, Claude Code cloud environments and Claude Code on your machine). In Claude Code cloud environments, `*.googleapis.com` is already in the default allowed list, and a host that has a network secret is reachable even when it is not in the list.
 
 | Host | Used by |
 |---|---|
-| `searchconsole.googleapis.com`, `analyticsdata.googleapis.com`, `oauth2.googleapis.com` | Search Console and GA4 (02, 07, 08, 09, 13) |
+| `searchconsole.googleapis.com`, `analyticsdata.googleapis.com`, `oauth2.googleapis.com` | Search Console and GA4 (02, 07, 08, 09, 13); `oauth2.googleapis.com` also for Google Ads (04) |
 | `googleads.googleapis.com` | Google Ads (04) |
 | `www.googleapis.com` | YouTube (05) |
 | `graph.facebook.com` (`graph.instagram.com`) | Meta Ad Library, Meta ads reporting and status, Instagram insights (03, 04, 05) |
 | `api.x.com` | X API, paid route only (01, 05, 06) |
 | `api.openai.com`, `api.perplexity.ai` | Paid route of 12 |
-| Your WordPress domain | Drafts from 07 |
+| Your WordPress domain | Drafts from 07 and rewrite proposals from 09 |
 | The public web pages being studied (competitor pages, ranking pages, your site and sitemap) | 01, 07, 08, 09. Only public addresses are read, robots.txt is respected (also after a redirect), and one page is read at a time, at least a second apart per site. A page robots.txt refuses is added only from text you copy in your browser; a page the shell cannot reach is added from your copy or from Claude's web fetch, with `--supplement` |
 
 ## Credentials

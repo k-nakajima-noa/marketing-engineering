@@ -2290,6 +2290,231 @@ def _cli_credentials(argv: Sequence[str]) -> None:
         sys.exit(1)
 
 
+# ---------------------------------------------------------------------------
+# What each skill can do and what each of those needs (the one place this is written down:
+# `setup` prints it with the product's current state, and tools/sync.py writes the README tables)
+# ---------------------------------------------------------------------------
+_GSC = ["searchconsole.googleapis.com", "oauth2.googleapis.com"]
+_GA4 = ["analyticsdata.googleapis.com", "oauth2.googleapis.com"]
+_X = {"services": ["x"], "hosts": ["api.x.com"], "paid": True}
+
+# what / ja: one line for the user. config: config.json keys. services: keys of CREDENTIALS.
+# permission: the least permission the credential needs. hosts: domains to allow. hosts_from:
+# domains taken from the product's config ("competitors", "site" or "wordpress"). tools: programs
+# that must be installed. paid: used only when the user asks and approves an amount.
+SKILL_SETUP: dict[str, list[dict[str, Any]]] = {
+    "mkt-00-context": [],
+    "mkt-01-competitor-watch": [
+        {"what": "Compare competitors' pages from text you copy in your browser", "ja": "ブラウザでコピーした本文から、競合のページの変化を調べる", "config": ["competitors"]},
+        {"what": "Read competitors' pages automatically", "ja": "競合のページを自動で読む", "config": ["competitors"], "hosts_from": "competitors"},
+        {"what": "Collect a competitor's X posts", "ja": "競合の X の投稿を集める", **_X},
+    ],
+    "mkt-02-growth-strategy": [
+        {"what": "Find the stuck step from stage counts you export to a file", "ja": "ファイルに書き出した段階ごとの人数から、詰まっている段階を見つける", "config": ["funnel_stages"]},
+        {"what": "Read the funnel from GA4", "ja": "GA4 からファネルを読む", "config": ["funnel_stages", "ga4_property_id", "funnel_ga4_events"],
+         "services": ["google"], "permission": "analytics.readonly (read-only)", "hosts": _GA4},
+    ],
+    "mkt-03-competitor-ads": [
+        {"what": "Analyse ads you copy from the Ad Library website", "ja": "広告ライブラリのサイトからコピーした広告を分析する", "config": ["competitors"]},
+        {"what": "Fetch ads from the Meta Ad Library API", "ja": "Meta 広告ライブラリ API から広告を取る", "config": ["competitors"],
+         "services": ["meta"], "permission": "a token of an account with identity confirmation (Ad Library API)", "hosts": ["graph.facebook.com"]},
+    ],
+    "mkt-04-ad-rotation": [
+        {"what": "Find tired ads from CSV exports of any ads manager", "ja": "広告管理画面から書き出した CSV で、効果が落ちた広告を見つける"},
+        {"what": "Fetch Meta ads numbers", "ja": "Meta 広告の数字を自動で取る", "config": ["ad_accounts.meta"],
+         "services": ["meta"], "permission": "ads_read (read-only)", "hosts": ["graph.facebook.com"]},
+        {"what": "Fetch Google Ads numbers", "ja": "Google 広告の数字を自動で取る", "config": ["ad_accounts.google_ads"],
+         "services": ["google", "google-ads"], "permission": "adwords (Google Ads has no read-only scope)", "hosts": ["googleads.googleapis.com", "oauth2.googleapis.com"]},
+        {"what": "Pause and resume the Meta ads you approve", "ja": "承認した Meta 広告を停止・再開する", "config": ["ad_accounts.meta"],
+         "services": ["meta"], "permission": "ads_management (only for this; reading needs ads_read)", "hosts": ["graph.facebook.com"]},
+    ],
+    "mkt-05-social-content": [
+        {"what": "Rank your posts from CSV analytics exports", "ja": "分析画面から書き出した CSV で、自分の投稿を順位付けする"},
+        {"what": "Fetch YouTube videos and their numbers", "ja": "YouTube の動画と数字を取る", "services": ["youtube"], "permission": "an API key limited to YouTube Data API v3", "hosts": ["www.googleapis.com"]},
+        {"what": "Fetch your Instagram posts' insights", "ja": "自分の Instagram の投稿のインサイトを取る", "config": ["social_accounts.instagram"],
+         "services": ["meta"], "permission": "Instagram insights (read-only)", "hosts": ["graph.facebook.com"]},
+        {"what": "Collect posts from X", "ja": "X の投稿を集める", **_X},
+    ],
+    "mkt-06-social-listening": [
+        {"what": "Group what people say from mentions found by web search or copied by you", "ja": "Web 検索で見つけた声や、コピーした声をグループに分ける", "config": ["listening_queries"]},
+        {"what": "Collect mentions from X", "ja": "X から声を集める", "config": ["listening_queries"], **_X},
+    ],
+    "mkt-07-seo-articles": [
+        {"what": "Plan and write articles from ranking pages' headings you copy", "ja": "コピーした検索上位ページの見出しから、記事を計画して書く", "config": ["site_url", "language"]},
+        {"what": "Read ranking pages and your sitemap automatically", "ja": "検索上位のページと自社のサイトマップを自動で読む", "config": ["site_url"], "hosts_from": "site"},
+        {"what": "Use your Search Console queries", "ja": "Search Console の検索語を使う", "config": ["gsc_property"],
+         "services": ["google"], "permission": "webmasters.readonly (read-only)", "hosts": _GSC},
+        {"what": "Save articles to WordPress as drafts", "ja": "記事を WordPress に下書きとして保存する", "config": ["site_url"],
+         "services": ["wordpress"], "permission": "an application password of a user who can edit posts", "hosts_from": "wordpress"},
+    ],
+    "mkt-08-programmatic-seo": [
+        {"what": "Generate pages from your data and template", "ja": "データとひな形からページを作る"},
+        {"what": "Measure the themes with Search Console", "ja": "Search Console でテーマごとの成果を測る", "config": ["site_url", "gsc_property"],
+         "services": ["google"], "permission": "webmasters.readonly (read-only)", "hosts": _GSC, "hosts_from": "site"},
+    ],
+    "mkt-09-rank-recovery": [
+        {"what": "Find pages that lost ranking from Search Console data you export to files", "ja": "ファイルに書き出した Search Console のデータから、順位が落ちたページを見つける"},
+        {"what": "Detect drops and check recoveries from Search Console", "ja": "Search Console から順位の低下と回復を調べる", "config": ["gsc_property"],
+         "services": ["google"], "permission": "webmasters.readonly (read-only)", "hosts": _GSC, "hosts_from": "site"},
+        {"what": "Save rewrites to WordPress as proposals", "ja": "書き直しを WordPress 向けの提案として保存する", "config": ["site_url"],
+         "services": ["wordpress"], "permission": "an application password of a user who can edit posts", "hosts_from": "wordpress"},
+    ],
+    "mkt-10-ugc-variants": [
+        {"what": "Plan one-change variants and compare their results", "ja": "1か所だけ変えた動画の案を計画し、結果を比べる"},
+        {"what": "Make the edited videos", "ja": "編集した動画を書き出す", "tools": ["ffmpeg", "ffprobe"]},
+    ],
+    "mkt-11-earned-media": [
+        {"what": "Track outlets and prepare one request at a time", "ja": "掲載先を管理し、依頼を1件ずつ用意する", "config": ["competitors"]},
+    ],
+    "mkt-12-ai-search-citations": [
+        {"what": "Measure mentions and citations from answers Claude writes from a web search", "ja": "Claude が Web 検索から書いた回答で、言及と引用を測る", "config": ["ai_search_questions", "brand_terms"]},
+        {"what": "Ask OpenAI's model with web search", "ja": "OpenAI のモデルに Web 検索付きで質問する", "config": ["ai_search_questions", "brand_terms"],
+         "services": ["openai"], "hosts": ["api.openai.com"], "paid": True},
+        {"what": "Ask Perplexity", "ja": "Perplexity に質問する", "config": ["ai_search_questions", "brand_terms"],
+         "services": ["perplexity"], "hosts": ["api.perplexity.ai"], "paid": True},
+    ],
+    "mkt-13-cvr-improvement": [
+        {"what": "Judge an A/B test or before/after numbers from a file", "ja": "ファイルの数字から、A/B テストや変更前後を判定する"},
+        {"what": "Find landing-page drop-off and compare before/after from GA4", "ja": "GA4 から、ランディングページの離脱と変更前後を調べる",
+         "config": ["funnel_stages", "ga4_property_id", "funnel_ga4_events"], "services": ["google"], "permission": "analytics.readonly (read-only)", "hosts": _GA4},
+        {"what": "See what visitors searched for (Search Console)", "ja": "訪問者が検索した言葉を見る（Search Console）", "config": ["gsc_property"],
+         "services": ["google"], "permission": "webmasters.readonly (read-only)", "hosts": _GSC},
+    ],
+    "mkt-14-outreach": [
+        {"what": "Track leads and draft one individual message each", "ja": "見込み客を管理し、1社ずつ個別の文面を下書きする", "config": ["outreach_sender", "outreach_daily_limit"]},
+    ],
+    "mkt-15-lifecycle": [
+        {"what": "Check guidance rules, size who they reach, group support messages", "ja": "案内のルールを確かめ、届く人数を試算し、問い合わせをグループに分ける", "config": ["funnel_stages"]},
+    ],
+}
+
+
+_SETUP_PROBES = ("google", "youtube", "meta", "wordpress")  # tested by `setup --probe` with what the config holds
+
+
+def _config_hosts(config: dict, source: str) -> list[str]:
+    urls: list[str] = []
+    if source == "competitors":
+        for c in config.get("competitors") or []:
+            if isinstance(c, dict) and isinstance(c.get("urls"), dict):
+                urls += [u for u in c["urls"].values() if isinstance(u, str)]
+    elif source == "site":
+        urls = [str(config.get("site_url") or "")]
+    elif source == "wordpress":
+        urls = [str(config.get("cms_site_url") or config.get("site_url") or "")]
+    hosts = [urllib.parse.urlsplit(u).hostname for u in urls]
+    return sorted({h for h in hosts if h})
+
+
+def setup_status(pdir: Path, skill: str) -> dict:
+    """What the skill can do for this product now, and what each other thing still needs.
+    Credential values are never read out: only whether each environment variable is set."""
+    import shutil
+
+    if skill not in SKILL_SETUP:
+        raise MktError(f"Unknown skill: {skill}. Known: {', '.join(SKILL_SETUP)}")
+    config = load_config(pdir)
+    items = []
+    for cap in SKILL_SETUP[skill]:
+        creds = []
+        for name in cap.get("services", []):
+            c = CREDENTIALS[name]
+            unset = [v for v in c["env"] if not env_token(v)]
+            if name == "meta":  # either variable serves
+                unset = [] if len(unset) < len(c["env"]) else ["META_ACCESS_TOKEN"]
+            creds.append({"service": name, "label": c["label"], "env": c["env"], "unset": unset, "secret": c["secret"], "note": c["note"]})
+        hosts = list(cap.get("hosts", [])) + (_config_hosts(config, cap["hosts_from"]) if cap.get("hosts_from") else [])
+        missing = missing_config(config, cap.get("config", []))
+        tools_missing = [t for t in cap.get("tools", []) if not shutil.which(t)]
+        unseen = [c for c in creds if c["unset"]]
+        state = "needs" if missing or tools_missing or unseen else "ready"
+        items.append({"what": cap["what"], "paid": bool(cap.get("paid")), "state": state, "missing_config": missing, "tools_missing": tools_missing,
+                      "credentials": creds, "permission": cap.get("permission", ""), "hosts": hosts})
+    used = bool(latest_runs(pdir, skill)) or (pdir / "history" / f"{skill}.jsonl").is_file()
+    return {"skill": skill, "first_use": not used, "sections": unfilled_sections((pdir / "context.md").read_text(encoding="utf-8")), "items": items}
+
+
+def _setup_lines(item: dict) -> list[str]:
+    lines = []
+    if item["missing_config"]:
+        lines.append(f"    set in the settings (config set): {', '.join(item['missing_config'])}")
+    if item["tools_missing"]:
+        lines.append(f"    install: {', '.join(item['tools_missing'])}")
+    for c in item["credentials"]:
+        if not c["unset"]:
+            continue
+        where = (f"as a network secret ({c['secret']}), which keeps the value out of the session; or as environment variable {', '.join(c['unset'])}"
+                 if c["secret"] else f"as environment variable {', '.join(c['unset'])} in an environment only the user uses ({c['note']})")
+        lines.append(f"    credential for {c['label']}: {where}")
+        if c["secret"] and c["service"] in _SETUP_PROBES:
+            lines.append("      (a network secret cannot be seen from here: if one is set, --probe shows that it works)")
+    if item["permission"] and any(c["unset"] for c in item["credentials"]):
+        lines.append(f"    permission to give it: {item['permission']}")
+    if item["hosts"] and (item["state"] == "needs" or item["credentials"]):
+        lines.append(f"    domains to allow: {', '.join(item['hosts'])}")
+    return lines
+
+
+def setup_text(status: dict, product: str) -> str:
+    free = [i for i in status["items"] if not i["paid"]]
+    ready = [i for i in free if i["state"] == "ready"]
+    needs = [i for i in free if i["state"] == "needs"]
+    paid = [i for i in status["items"] if i["paid"]]
+    when = ("First use of this skill for this product: tell the user the whole list below, in their language."
+            if status["first_use"] else "Used before: tell the user only what their request needs and is still missing.")
+    out = [f"{status['skill']} for {product}", when, "Go on with what works now; do not wait for the rest."]
+    if status["sections"]:
+        out.append("Basic information not filled in (mkt-00-context): " + ", ".join(status["sections"]))
+    if ready:
+        out.append("Works now:")
+        for i in ready:
+            out.append(f"- {i['what']}")
+            if i["hosts"] and not i["credentials"]:
+                out.append(f"    domains that must be allowed: {', '.join(i['hosts'])} (if a page cannot be reached, the user's copy works without it)")
+    if needs:
+        out.append("Works after a setting:")
+        for i in needs:
+            out.append(f"- {i['what']}")
+            out += _setup_lines(i)
+    if paid:
+        out.append("Paid, only when the user asks and approves an amount:")
+        for i in paid:
+            out.append(f"- {i['what']}")
+            out += _setup_lines(i)
+    if any(c["unset"] for i in needs + paid for c in i["credentials"]):
+        out.append("How to get each credential and where to enter it: README, Credentials (https://github.com/k-nakajima-noa/marketing-engineering#credentials). Never ask for a key in chat.")
+    return "\n".join(out)
+
+
+def _cli_setup(argv: Sequence[str]) -> None:
+    """What a skill can do for the product now and what the rest needs; --probe tests the free connections."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="mkt_common.py setup", description="What a skill can do now and what each other thing needs (settings, credentials, domains)")
+    ap.add_argument("--data-repo", required=True)
+    ap.add_argument("--product", required=True)
+    ap.add_argument("--skill", required=True, nargs="+", help="One or more skill names, e.g. mkt-04-ad-rotation")
+    ap.add_argument("--probe", action="store_true", help="Also make one free read-only request per service the skill uses (never a paid one)")
+    args = ap.parse_args(argv)
+    pdir = require_product(args.data_repo, args.product)
+    config = load_config(pdir)
+    for n, skill in enumerate(args.skill):
+        status = setup_status(pdir, skill)
+        print(("\n" if n else "") + setup_text(status, args.product))
+        if not args.probe:
+            continue
+        services = list(dict.fromkeys(c["service"] for i in status["items"] if not i["paid"] for c in i["credentials"]))
+        for service in services:
+            if service not in _SETUP_PROBES:
+                print(f"NOT TESTED {service}: test it with `credentials --probe {service}` (it needs more arguments)")
+                continue
+            try:
+                site = str(config.get("cms_site_url") or config.get("site_url") or "") or None
+                print("OK   " + probe(service, wp_site=site, wp_config=config, ga4_property=str(config.get("ga4_property_id") or "") or None, http=http_json))
+            except MktError as e:
+                print(f"FAIL {service}: {e}")
+
+
 def _parse_fields(pairs: Sequence[str]) -> dict:
     """key=value pairs; a value that is valid JSON (number, list, object, true/false/null) is stored as JSON."""
     out: dict[str, Any] = {}
@@ -2470,6 +2695,7 @@ def _main(argv: Sequence[str] | None = None) -> None:
         "budget": _cli_budget,
         "x-search": _cli_x_search,
         "credentials": _cli_credentials,
+        "setup": _cli_setup,
     }
     if not argv or argv[0] not in commands:
         print(f"Usage: python3 mkt_common.py {{{'|'.join(commands)}}} --help", file=sys.stderr)

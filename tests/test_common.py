@@ -1077,3 +1077,67 @@ def test_latest_runs(product):
     assert [(r["skill"], r["name"], r["date"]) for r in rows] == [
         ("mkt-01-competitor-watch", "changes", "2026-01-08"), ("mkt-12-ai-search-citations", "citations", "2026-01-05")]
     assert len(mc.latest_runs(product, "mkt-12-ai-search-citations")) == 1
+
+
+def test_skill_setup_table_is_consistent():
+    """Every skill is listed; the config keys, services and tools it names exist."""
+    skills = sorted(p.name for p in (ROOT / "skills").iterdir() if p.is_dir())
+    assert sorted(mc.SKILL_SETUP) == skills
+    for skill, caps in mc.SKILL_SETUP.items():
+        for cap in caps:
+            assert cap["what"] and cap["ja"], skill
+            for key in cap.get("config", []):
+                cur = mc.DEFAULT_CONFIG
+                for part in key.split("."):
+                    assert isinstance(cur, dict) and part in cur, f"{skill}: unknown config key {key}"
+                    cur = cur[part]
+            assert set(cap.get("services", [])) <= set(mc.CREDENTIALS), skill
+            assert cap.get("hosts_from") in (None, "competitors", "site", "wordpress"), skill
+            assert not cap.get("paid") or cap.get("services"), skill
+
+
+def test_readme_network_table_matches_skill_setup():
+    """The skills named for each host in the README's network table are the ones SKILL_SETUP gives."""
+    import re
+
+    by_host: dict[str, set[str]] = {}
+    for skill, caps in mc.SKILL_SETUP.items():
+        for cap in caps:
+            for host in cap.get("hosts", []):
+                by_host.setdefault(host, set()).add(skill[4:6])
+    for readme in ("README.md", "README.ja.md"):
+        text = (ROOT / readme).read_text(encoding="utf-8")
+        section = re.split(r"^## (?:Network access|通信先)$", text, flags=re.M)[1].split("\n## ")[0]
+        rows = [ln for ln in section.splitlines() if ln.startswith("| `")]
+        assert len(rows) == 6, readme
+        for row in rows:
+            hosts_cell, skills_cell = row.strip("|").split("|")[:2]
+            hosts = [h for h in re.findall(r"`([a-z0-9.-]+)`", hosts_cell) if h != "graph.instagram.com"]
+            want = set().union(*(by_host[h] for h in hosts))
+            assert set(re.findall(r"(?<!\d)\d{2}(?!\d)", skills_cell)) == want, (readme, row)
+
+
+def test_setup_says_what_works_and_what_each_other_thing_needs(product, monkeypatch):
+    status = mc.setup_status(product, "mkt-04-ad-rotation")
+    text = mc.setup_text(status, "demo")
+    assert status["first_use"] and "First use" in text
+    works, needs = text.split("Works after a setting:")
+    assert "Find tired ads from CSV exports" in works and "Fetch Meta ads numbers" in needs
+    # the missing setting, the credential with where to put it, the least permission and the domain
+    assert "ad_accounts.meta" in needs and "network secret (graph.facebook.com, header Authorization, prefix Bearer)" in needs
+    assert "ads_read (read-only)" in needs and "domains to allow: graph.facebook.com" in needs
+    assert "Never ask for a key in chat" in text
+    # once the setting and the credential are there, it moves to what works now; the value is never printed
+    mc.set_config(product, "ad_accounts", {"meta": "123"})
+    monkeypatch.setenv("META_ACCESS_TOKEN", "secret-value-123")
+    text = mc.setup_text(mc.setup_status(product, "mkt-04-ad-rotation"), "demo")
+    assert "Fetch Meta ads numbers" in text.split("Works after a setting:")[0] and "secret-value-123" not in text
+    # domains of pages to read come from the product's own settings
+    mc.set_config(product, "competitors", [{"name": "Acme", "urls": {"pricing": "https://acme.example/pricing"}}])
+    text = mc.setup_text(mc.setup_status(product, "mkt-01-competitor-watch"), "demo")
+    assert "acme.example" in text and "Paid, only when the user asks" in text
+    # after a first run it says to tell only what the request needs
+    mc.append_history(product, "mkt-01-competitor-watch", {"type": "analysis"})
+    assert "Used before" in mc.setup_text(mc.setup_status(product, "mkt-01-competitor-watch"), "demo")
+    with pytest.raises(mc.MktError, match="Unknown skill"):
+        mc.setup_status(product, "mkt-99")
