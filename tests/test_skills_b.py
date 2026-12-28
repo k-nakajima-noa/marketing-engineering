@@ -365,21 +365,43 @@ def test_ask_engines_failures(product, data_repo, monkeypatch):
     set_config(product, ai_search_questions=["q1", "q2"])
     prices = ask.prices(1.0, 4.0, 0.01)
     mc.grant_budget(product, "ask", 100, 150.0, "fx")
-    p = ask.ask_perplexity("q", "sonar", 100, lambda *a, **k: {"choices": [{"message": {"content": "x"}}], "citations": ["https://a.com"],
-                                                              "search_results": [{"url": "https://b.com"}], "usage": {"prompt_tokens": 5, "completion_tokens": 7}})
-    assert p["cited_urls"] == ["https://a.com", "https://b.com"] and p["usage"] == {"input_tokens": 5, "output_tokens": 7, "searches": 1}
+    seen = {}
+
+    def agent(method, url, **k):
+        seen.update(url=url, body=k["body"])
+        return {"status": "completed", "output": [
+            {"type": "search_results", "results": [{"id": 1, "url": "https://a.com"}, {"id": 2, "url": "https://b.com"}, {"id": 3, "url": "https://c.com"}]},
+            {"type": "message", "content": [{"type": "output_text", "text": "x [1][3]"}]}],
+            "usage": {"input_tokens": 5, "output_tokens": 7, "tool_calls_details": {"search_web": {"invocation": 1}},
+                      "cost": {"currency": "USD", "total_cost": 0.004, "tool_calls_cost": 0.0025}}}
+
+    p = ask.ask_perplexity("q", "perplexity/sonar", 100, agent)
+    # the Agent API, the model named directly, the web search tool and at most one tool call
+    assert seen["url"] == "https://api.perplexity.ai/v1/agent"
+    assert seen["body"] == {"model": "perplexity/sonar", "input": "q", "tools": [{"type": "web_search"}], "max_tool_calls": 1, "max_output_tokens": 100}
+    assert p["cited_urls"] == ["https://a.com", "https://c.com"]  # only the results the answer marks as [n]
+    assert p["usage"] == {"input_tokens": 5, "output_tokens": 7, "searches": 1, "reported_usd": 0.004}
+    assert ask.actual_usd(prices, p["usage"]) == 0.004  # the cost the API reports is the one settled
+    with pytest.raises(ask.ShapeError, match="did not finish"):
+        ask.ask_perplexity("q", "perplexity/sonar", 100, lambda *a, **k: {"status": "failed", "output": [], "usage": {}})
+    with pytest.raises(ask.ShapeError, match="unexpected shape"):
+        ask.ask_perplexity("q", "perplexity/sonar", 100, lambda *a, **k: {"choices": []})  # the old Sonar shape
+    unmarked = ask.ask_perplexity("q", "perplexity/sonar", 100, lambda *a, **k: {"status": "incomplete", "output": [
+        {"type": "search_results", "results": [{"id": 1, "url": "https://a.com"}]}, {"type": "message", "content": [{"type": "output_text", "text": "x"}]}],
+        "usage": {"input_tokens": 5, "output_tokens": 7}})
+    assert unmarked["cited_urls"] == ["https://a.com"] and "reported_usd" not in unmarked["usage"]
 
     def refused(*a, **k):
         raise mc.HttpStatusError("bad request", 400)
 
-    r = ask.run(data_repo, "demo", "perplexity", "sonar", prices, "src", 100, 100, 1, None, http=refused)
+    r = ask.run(data_repo, "demo", "perplexity", "perplexity/sonar", prices, "src", 100, 100, 1, None, http=refused)
     assert r["answers"] == [] and mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(0)  # refused: returned
     monkeypatch.setattr(mc, "today_str", lambda: "2026-01-03")
 
     def lost(*a, **k):
         raise mc.OutcomeUnknown("timed out")
 
-    r = ask.run(data_repo, "demo", "perplexity", "sonar", prices, "src", 100, 100, 1, None, http=lost)
+    r = ask.run(data_repo, "demo", "perplexity", "perplexity/sonar", prices, "src", 100, 100, 1, None, http=lost)
     reserved = ask.bound_usd(prices, 100, 100) * 150
     assert "stays charged" in r["stopped"] and len(r["skipped"]) == 2  # the first stays charged, the second is not asked
     assert mc.load_budget(product)["active_grant"]["spent"] == pytest.approx(reserved)

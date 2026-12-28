@@ -3,19 +3,21 @@
 Engines:
 - openai: Responses API with the web_search tool, at most one search per answer
   (max_tool_calls 1); citations come from url_citation annotations
-- perplexity: Sonar chat completions; citations come from the citations / search_results fields
+- perplexity: Agent API (POST /v1/agent) with a model named directly (for example perplexity/sonar),
+  the web_search tool and at most one tool call (max_tool_calls 1); citations are the search
+  results the answer marks as [n]. (The Sonar chat completions API ended on 2026-09-27.)
 
 Each question is asked --runs times (default 3): AI answers change from one run to the next
 (SparkToro and Gumshoe, 2026), so a single answer is a weak basis; citation_stats.py counts the
 share of answers.
 
 Cost: the prices come from the official pricing pages: --input-usd-per-mtok and
---output-usd-per-mtok (per million tokens) and --search-usd (per search, or per request for
-Perplexity). Before each answer, this much is reserved:
+--output-usd-per-mtok (per million tokens) and --search-usd (per search; for Perplexity, the
+web_search tool's price per invocation). Before each answer, this much is reserved:
   --input-tokens x input price + --max-output-tokens x output price + one search
 --input-tokens is the expected size of the question plus the search results the engine adds;
-there is no setting that caps it, so after each answer the real cost is worked out from the token
-counts the API reports, the unused part is returned, and an answer that cost more than was
+there is no setting that caps it, so after each answer the real cost is taken from the cost the
+API reports (Perplexity) or worked out from the token counts it reports (OpenAI), the unused part is returned, and an answer that cost more than was
 reserved is recorded as an overrun and stops the run. --estimate prints the total reservation
 for all questions and runs (for the approval in chat) and asks nothing.
 A call refused with a 4xx error (except 408) did no work and is returned in full. Any other
@@ -41,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -84,24 +87,42 @@ def ask_openai(question: str, model: str, max_tokens: int, http) -> dict:
 
 
 def ask_perplexity(question: str, model: str, max_tokens: int, http) -> dict:
+    """Perplexity's Agent API (the Sonar chat completions API ended on 2026-09-27). The model is
+    named directly (for example perplexity/sonar) so its price is known, with the web search tool
+    and at most one tool call."""
     resp = http(
         "POST",
-        "https://api.perplexity.ai/chat/completions",
+        "https://api.perplexity.ai/v1/agent",
         headers=mc.bearer("PERPLEXITY_API_KEY"),
-        body={"model": model, "messages": [{"role": "user", "content": question}], "max_tokens": max_tokens},
+        body={"model": model, "input": question, "tools": [{"type": "web_search"}], "max_tool_calls": 1, "max_output_tokens": max_tokens},
     )
-    if not isinstance(resp, dict) or not isinstance(resp.get("choices"), list) or not resp["choices"] or not isinstance(resp.get("usage"), dict):
-        raise ShapeError("Perplexity answered in an unexpected shape (no choices or usage)")
-    choice = resp["choices"][0] if isinstance(resp["choices"][0], dict) else {}
-    text = (choice.get("message") or {}).get("content", "") if isinstance(choice.get("message"), dict) else ""
-    urls = [u for u in (resp.get("citations") or []) if isinstance(u, str)]
-    urls += [r.get("url") for r in (resp.get("search_results") or []) if isinstance(r, dict) and r.get("url")]
+    if not isinstance(resp, dict) or not isinstance(resp.get("output"), list) or not isinstance(resp.get("usage"), dict):
+        raise ShapeError("Perplexity answered in an unexpected shape (no output or usage)")
+    if resp.get("status") not in ("completed", "incomplete"):  # incomplete: stopped at the output limit, still an answer
+        raise ShapeError(f"Perplexity did not finish the answer (status {resp.get('status')!r})")
+    texts, results = [], []
+    for item in resp["output"]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "search_results":
+            results += [r for r in item.get("results") or [] if isinstance(r, dict) and r.get("url")]
+        elif item.get("type") == "message":
+            texts += [part.get("text", "") for part in item.get("content") or [] if isinstance(part, dict) and part.get("type") == "output_text"]
+    text = "\n".join(texts)
+    # the answer marks its sources as [n], n being a search result's id; without markers, every result counts
+    marked = {int(n) for n in re.findall(r"\[(\d{1,3})\]", text)}
+    cited = [r["url"] for r in results if r.get("id") in marked] if marked else [r["url"] for r in results]
     usage = resp["usage"]
-    return {
-        "answer_text": text,
-        "cited_urls": list(dict.fromkeys(u for u in urls if u)),
-        "usage": {"input_tokens": int(usage.get("prompt_tokens") or 0), "output_tokens": int(usage.get("completion_tokens") or 0), "searches": 1},
-    }
+    details = usage.get("tool_calls_details") if isinstance(usage.get("tool_calls_details"), dict) else {}
+    searches = sum(int(v.get("invocation") or 0) for v in details.values() if isinstance(v, dict))
+    out = {"input_tokens": int(usage.get("input_tokens") or 0), "output_tokens": int(usage.get("output_tokens") or 0), "searches": searches}
+    cost = usage.get("cost") if isinstance(usage.get("cost"), dict) else {}
+    total = cost.get("total_cost")
+    if isinstance(total, (int, float)) and not isinstance(total, bool) and math.isfinite(total) and total >= 0:
+        if str(cost.get("currency", "USD")).upper() != "USD":
+            raise ShapeError(f"Perplexity reported the cost in {cost.get('currency')}, not USD")
+        out["reported_usd"] = float(total)  # the list-price cost the API reports for this request
+    return {"answer_text": text, "cited_urls": list(dict.fromkeys(cited)), "usage": out}
 
 
 class ShapeError(mc.MktError):
@@ -125,6 +146,10 @@ def bound_usd(p: dict, input_tokens: int, max_tokens: int) -> float:
 
 
 def actual_usd(p: dict, usage: dict) -> float:
+    """The cost the API reports for the request when it gives one; otherwise worked out from the
+    token and search counts it reports."""
+    if "reported_usd" in usage:
+        return usage["reported_usd"]
     return usage["input_tokens"] * p["input"] / 1e6 + usage["output_tokens"] * p["output"] / 1e6 + usage["searches"] * p["search"]
 
 
@@ -214,7 +239,7 @@ def main() -> None:
     ap.add_argument("--model", required=True)
     ap.add_argument("--input-usd-per-mtok", type=float, required=True, help="Input price per million tokens (official page)")
     ap.add_argument("--output-usd-per-mtok", type=float, required=True, help="Output price per million tokens (official page)")
-    ap.add_argument("--search-usd", type=float, required=True, help="Price of one search (OpenAI) or one request (Perplexity)")
+    ap.add_argument("--search-usd", type=float, required=True, help="Price of one web search (official page)")
     ap.add_argument("--price-source", required=True, help="URL of the official pricing page")
     ap.add_argument("--input-tokens", type=int, required=True, help="Expected input tokens per answer, search results included")
     ap.add_argument("--max-output-tokens", type=int, default=800)
