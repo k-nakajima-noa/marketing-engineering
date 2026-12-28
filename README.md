@@ -172,7 +172,7 @@ claude plugin validate .       # check the plugin and marketplace manifests
 ```
 
 - Edit `lib/mkt_common.py` and `lib/common_rules.md`. `tools/sync.py` overwrites the copies inside `skills/`, so never edit those. Scripts that one skill's steps borrow from another (listed in `SHARED` in `tools/sync.py`) are copied too, because each skill is installed on its own; edit only the owning skill's copy.
-- `evals/<skill>/<case>/` holds the test cases for each skill's behaviour (at least three per skill) in the layout `claude plugin eval` reads. Each case's `place-files.sh` builds the data repository the case starts from with `tools/eval_fixture.py` and the case's `fixture.json`. Running the evals makes real model calls that count against your plan or API bill. From the repository root: `claude plugin eval . --scaffold --allow-tools Write Edit Bash`.
+- `evals/<skill>/<case>/` holds the test cases for each skill's behaviour (at least three per skill) in the layout `claude plugin eval` reads. Each case's `place-files.sh` builds the data repository the case starts from with `tools/eval_fixture.py` and the case's `fixture.json`. Run them after every change to a skill: `claude plugin eval . --scaffold --allow-tools Write Edit Bash WebFetch WebSearch` from the repository root. The runs use your Claude plan's usage (with an API key instead, they are billed to it). They need Claude Code signed in and, on Linux, `bubblewrap` and `socat` for the shell sandbox.
 - See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

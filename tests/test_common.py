@@ -301,6 +301,8 @@ def test_unfilled_sections_and_missing_config():
     assert mc.unfilled_sections(text) == ["A", "C"]
     cfg = {"a": "", "b": {"c": "x", "d": []}, "e": 1}
     assert mc.missing_config(cfg, ["a", "b.c", "b.d", "e", "zz"]) == ["a", "b.d", "zz"]
+    sender = {"outreach_sender": {"name": "", "organization": "", "contact": "", "optout_text": ""}}
+    assert mc.missing_config(sender, ["outreach_sender"]) == ["outreach_sender"]  # the default is unset
 
 
 def test_check_cli_exit_codes(product, data_repo, capsys):
@@ -775,6 +777,18 @@ def test_http_json_retries(monkeypatch, _no_waiting):
     monkeypatch.setattr(mc._API_OPENER, "open", flaky)
     assert mc.http_json("GET", "https://api.example.com/x") == {"ok": True}
     assert _no_waiting == [5.0, 4.0]  # Retry-After honoured, then the second backoff step
+
+
+def test_http_json_says_when_no_credential_was_sent(monkeypatch):
+    def refused(req, timeout=None):
+        raise _http_error(401)
+
+    monkeypatch.setattr(mc._API_OPENER, "open", refused)
+    with pytest.raises(mc.HttpStatusError, match="No credential was sent"):
+        mc.http_json("GET", "https://api.example.com/x")
+    with pytest.raises(mc.HttpStatusError) as e:
+        mc.http_json("GET", "https://api.example.com/x", headers={"Authorization": "Bearer t"})
+    assert "No credential" not in str(e.value)  # a credential was sent, so it was wrong, not missing
 
 
 def test_http_json_does_not_repeat_unsafe_post(monkeypatch, _no_waiting):

@@ -176,7 +176,7 @@ claude plugin validate .       # プラグインとマーケットプレイス�
 ```
 
 - 編集するのは `lib/mkt_common.py` と `lib/common_rules.md` です。`skills/` 内のコピーは `tools/sync.py` が上書きするので、編集しないでください。あるスキルの手順が別のスキルのスクリプトを使う場合（`tools/sync.py` の `SHARED` の一覧）も、スキルは1つずつインストールされるためコピーします。編集するのは元のスキルのものだけです。
-- `evals/<skill>/<case>/` に、各スキルの動作確認用のテストケース（1スキルにつき3件以上）があります。形式は `claude plugin eval` が読む形式です。各ケースの `place-files.sh` は、`tools/eval_fixture.py` とケースの `fixture.json` で、ケースの開始時点のデータリポジトリを作ります。実行すると実際のモデルが動き、プランの利用枠または API の利用料を使います。リポジトリの直下で: `claude plugin eval . --scaffold --allow-tools Write Edit Bash`。
+- `evals/<skill>/<case>/` に、各スキルの動作確認用のテストケース（1スキルにつき3件以上）があります。形式は `claude plugin eval` が読む形式です。各ケースの `place-files.sh` は、`tools/eval_fixture.py` とケースの `fixture.json` で、ケースの開始時点のデータリポジトリを作ります。スキルを変えるたびに、リポジトリの直下で `claude plugin eval . --scaffold --allow-tools Write Edit Bash WebFetch WebSearch` を実行してください。実行には Claude のプランの利用枠を使います（API キーで実行した場合は、その API の料金になります）。Claude Code にサインインしていることと、Linux では Bash を閉じた環境で動かすための `bubblewrap` と `socat` が必要です。
 - [CONTRIBUTING.md](CONTRIBUTING.md) も参照してください。
 
 ## ライセンス

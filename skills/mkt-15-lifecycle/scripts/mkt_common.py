@@ -1338,7 +1338,13 @@ def http_json(
                 attempt += 1
                 continue
             detail = " ".join(e.read()[:500].decode("utf-8", "replace").split())
-            raise HttpStatusError(f"{host} returned an error (HTTP {e.code}): {detail}", e.code) from e
+            hint = ""
+            if e.code in (401, 403) and not any(k.lower() == "authorization" for k in hdrs):
+                # nothing came from the environment variables; a network secret, if set, is added
+                # on the way and cannot be seen here
+                hint = (" No credential was sent from the environment variables: set them, or the"
+                        " network secret, as the README's Credentials section says.")
+            raise HttpStatusError(f"{host} returned an error (HTTP {e.code}): {detail}{hint}", e.code) from e
         except urllib.error.URLError as e:
             reason = str(e.reason)
             if "403" in reason or "407" in reason or "Tunnel" in reason:
@@ -1920,13 +1926,14 @@ def unfilled_sections(context_text: str) -> list[str]:
 
 
 def missing_config(config: dict, keys: Sequence[str]) -> list[str]:
-    """Keys of config.json that are unset (empty string, list, dict or missing). Dots address nested keys."""
+    """Keys of config.json that are unset (empty string, list, dict, an object whose values are all
+    unset, or missing). Dots address nested keys."""
     missing = []
     for key in keys:
         cur: Any = config
         for part in key.split("."):
             cur = cur.get(part) if isinstance(cur, dict) else None
-        if cur in (None, "", [], {}):
+        if _empty_value(cur):  # outreach_sender starts as an object of empty texts
             missing.append(key)
     return missing
 

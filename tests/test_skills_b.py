@@ -421,7 +421,7 @@ def test_outreach_safeguards(product, monkeypatch):
         {"company": "B", "url": "https://www.b.com", "signal": "alt to X", "signal_url": "https://s/2", "channel": "published_email", "contact": "sales@b.com"},
         {"company": "A again", "url": "https://www.a.com/about", "signal": "x", "signal_url": "https://s/3", "channel": "other", "contact": "c"},
     ]
-    assert out.add(product, leads) == {"added": 2, "skipped_duplicates": 1}
+    assert out.add(product, leads) == {"added": 2, "skipped_duplicates": 1, "leads": [{"id": "L0001", "company": "A"}, {"id": "L0002", "company": "B"}]}
     body_a = "Hello A team, saw your post about leaving X for invoicing. DemoCo automates invoices. Reply STOP to opt out."
     with pytest.raises(mc.MktError, match="opt-out"):
         out.draft(product, "L0001", "Hi", "no footer")

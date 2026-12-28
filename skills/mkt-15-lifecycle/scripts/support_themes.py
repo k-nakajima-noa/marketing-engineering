@@ -76,7 +76,8 @@ def main() -> None:
         sys.exit(2)
     print(f"{r['total']} messages, {len(r['groups'])} groups")
     for gi, g in enumerate(r["groups"][:15]):
-        print(f"- {g['size']} {g['stages']}:")
+        by_stage = ", ".join(f"{stage} {n}" for stage, n in g["stages"].items())
+        print(f"- {g['size']} messages (stage: {by_stage}):")
         for ex in r["examples"][gi]:
             print(f"    {ex[:120]}")
 
