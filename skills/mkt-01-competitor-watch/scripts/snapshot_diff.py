@@ -106,6 +106,9 @@ def run(data_repo: str, product: str, input_path: str | None, date: str | None =
     return {"changes": changes, "had_previous": previous is not None}
 
 
+SHOWN_LINES = 20  # changed lines printed per page and direction; all of them are saved
+
+
 def summarize(result: dict) -> str:
     ch = result["changes"]
     count = {s: sum(1 for c in ch if c["status"] == s) for s in ("changed", "first_seen", "read_differently", "fetch_failed", "not_checked")}
@@ -116,6 +119,12 @@ def summarize(result: dict) -> str:
     for c in ch:
         if c["status"] == "changed":
             lines.append(f"- {c['competitor']} {c['page']}: +{len(c['added'])} / -{len(c['removed'])} lines")
+            # the lines themselves, so the change can be quoted without opening the saved file
+            lines.extend(f"    - {line[:200]}" for line in c["removed"][:SHOWN_LINES])
+            lines.extend(f"    + {line[:200]}" for line in c["added"][:SHOWN_LINES])
+            more = max(len(c["removed"]) - SHOWN_LINES, 0) + max(len(c["added"]) - SHOWN_LINES, 0)
+            if more:
+                lines.append(f"    ({more} more lines in the saved changes.json)")
         elif c["status"] == "read_differently":
             lines.append(f"- {c['competitor']} {c['page']}: read with {c['now']} this time and {c['before']} before; not compared")
         elif c["status"] == "fetch_failed":

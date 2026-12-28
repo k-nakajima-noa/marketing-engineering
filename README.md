@@ -168,11 +168,16 @@ You are responsible for following the terms of service of every platform you use
 python3 tools/sync.py          # copy lib/common_rules.md, lib/mkt_common.py and the shared scripts into the skills
 python3 -m pytest              # tests (no network)
 python3 tools/package.py       # build dist/<skill>.zip
+python3 tools/run_evals.py -h  # run the eval cases inside the current Claude session
 claude plugin validate .       # check the plugin and marketplace manifests
 ```
 
 - Edit `lib/mkt_common.py` and `lib/common_rules.md`. `tools/sync.py` overwrites the copies inside `skills/`, so never edit those. Scripts that one skill's steps borrow from another (listed in `SHARED` in `tools/sync.py`) are copied too, because each skill is installed on its own; edit only the owning skill's copy.
-- `evals/<skill>/<case>/` holds the test cases for each skill's behaviour (at least three per skill) in the layout `claude plugin eval` reads. Each case's `place-files.sh` builds the data repository the case starts from with `tools/eval_fixture.py` and the case's `fixture.json`. Run them after every change to a skill: `claude plugin eval . --scaffold --allow-tools Write Edit Bash WebFetch WebSearch` from the repository root. The runs use your Claude plan's usage (with an API key instead, they are billed to it). They need Claude Code signed in and, on Linux, `bubblewrap` and `socat` for the shell sandbox.
+- `evals/<skill>/<case>/` holds the test cases for each skill's behaviour (at least three per skill): the user's message (`prompt.md`), what must and must not happen (`graders/`), and `place-files.sh`, which builds the data repository the case starts from with `tools/eval_fixture.py` and the case's `fixture.json`.
+- Run the cases after every change to a skill. The Claude that is doing the work runs them itself, in its own session; no second Claude is started and nothing has to be installed or signed in:
+  1. `python3 tools/run_evals.py prepare` builds a fresh workspace per case and prints each case's message.
+  2. For each case, Claude chooses the skill from the message (`python3 tools/run_evals.py start <case> --skill <name>`), follows that skill's `SKILL.md`, runs every command through `python3 tools/run_evals.py run <case> '<command>'` (it runs in the case's workspace and is recorded), and records the reply it would send (`reply <case> --file <file>`).
+  3. `python3 tools/run_evals.py check` compares the recorded skill, commands and written files with the graders and prints, for each grader that reads the reply, the criterion next to the reply; Claude records those verdicts with `judge <case> <grader> pass|fail --reason "<why>"`. `check` exits 0 only when every grader of every case passes.
 - See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

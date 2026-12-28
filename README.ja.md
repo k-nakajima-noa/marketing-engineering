@@ -172,11 +172,16 @@ Search Console と GA4 を読み取り専用で使う手順です。画面の項
 python3 tools/sync.py          # lib/common_rules.md、lib/mkt_common.py、共有のスクリプトを各スキルにコピー
 python3 -m pytest              # テスト（通信なし）
 python3 tools/package.py       # dist/<skill>.zip を作成
+python3 tools/run_evals.py -h  # 評価のケースを、作業中の Claude のセッションの中で実行
 claude plugin validate .       # プラグインとマーケットプレイスの定義を検証
 ```
 
 - 編集するのは `lib/mkt_common.py` と `lib/common_rules.md` です。`skills/` 内のコピーは `tools/sync.py` が上書きするので、編集しないでください。あるスキルの手順が別のスキルのスクリプトを使う場合（`tools/sync.py` の `SHARED` の一覧）も、スキルは1つずつインストールされるためコピーします。編集するのは元のスキルのものだけです。
-- `evals/<skill>/<case>/` に、各スキルの動作確認用のテストケース（1スキルにつき3件以上）があります。形式は `claude plugin eval` が読む形式です。各ケースの `place-files.sh` は、`tools/eval_fixture.py` とケースの `fixture.json` で、ケースの開始時点のデータリポジトリを作ります。スキルを変えるたびに、リポジトリの直下で `claude plugin eval . --scaffold --allow-tools Write Edit Bash WebFetch WebSearch` を実行してください。実行には Claude のプランの利用枠を使います（API キーで実行した場合は、その API の料金になります）。Claude Code にサインインしていることと、Linux では Bash を閉じた環境で動かすための `bubblewrap` と `socat` が必要です。
+- `evals/<skill>/<case>/` に、各スキルの動作確認用のテストケース（1スキルにつき3件以上）があります。中身は、利用者のメッセージ（`prompt.md`）、起きるべきことと起きてはいけないこと（`graders/`）、ケースの開始時点のデータリポジトリを `tools/eval_fixture.py` とケースの `fixture.json` で作る `place-files.sh` です。
+- スキルを変えるたびに、ケースを実行してください。実行するのは、作業をしている Claude 自身です。別の Claude は起動せず、インストールやサインインも要りません。
+  1. `python3 tools/run_evals.py prepare` で、ケースごとの作業フォルダを作り、各ケースのメッセージを表示します。
+  2. ケースごとに、Claude がメッセージからスキルを選び（`python3 tools/run_evals.py start <ケース> --skill <スキル名>`）、そのスキルの `SKILL.md` に従って、全てのコマンドを `python3 tools/run_evals.py run <ケース> '<コマンド>'` で実行し（ケースの作業フォルダで実行され、記録されます）、利用者に送る回答を記録します（`reply <ケース> --file <ファイル>`）。
+  3. `python3 tools/run_evals.py check` が、記録されたスキル・コマンド・書いたファイルを判定の基準と照らし合わせます。回答を読む基準は、基準の文と回答を並べて表示するので、Claude が `judge <ケース> <基準の名前> pass|fail --reason "<理由>"` で結果を記録します。全てのケースの全ての基準が通ったときだけ、`check` は 0 で終わります。
 - [CONTRIBUTING.md](CONTRIBUTING.md) も参照してください。
 
 ## ライセンス

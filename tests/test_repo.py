@@ -136,3 +136,36 @@ def test_package(tmp_path):
     top = archives[3].stem
     assert f"{top}/SKILL.md" in names and f"{top}/scripts/mkt_common.py" in names
     assert not [n for n in names if "__pycache__" in n or n.startswith(f"{top}/evals/")]
+
+
+def test_run_evals_in_session(tmp_path):
+    """tools/run_evals.py: prepare a case, record the skill, a command and the reply, and check them."""
+    tool = [sys.executable, str(ROOT / "tools" / "run_evals.py"), "--state", str(tmp_path)]
+    case = "compares-ab-from-file"
+
+    def call(*args):
+        return subprocess.run([*tool, *args], capture_output=True, text=True)
+
+    r = call("prepare", "--case", case)
+    assert r.returncode == 0 and "ab.json" in r.stdout, r.stderr
+    assert "NOT RUN" in call("check", "--case", case).stdout
+    assert call("run", case, "true").returncode == 2  # the skill has to be chosen first
+    assert call("start", case, "--skill", "mkt-13-cvr-improvement").returncode == 0
+    cmd = 'python3 "${CLAUDE_SKILL_DIR}/scripts/compare_change.py" --data-repo data --product demo --input ab.json'
+    r = call("run", case, cmd)
+    assert r.returncode == 0, r.stderr
+    r = call("check", "--case", case)
+    assert r.returncode == 1 and "no reply recorded" in r.stdout and "02-verdict needs a verdict" in r.stdout
+    reply = tmp_path / "reply.txt"
+    reply.write_text("better: 3.00% -> 4.25%", encoding="utf-8")
+    assert call("reply", case, "--file", str(reply)).returncode == 0
+    assert call("judge", case, "02-verdict", "pass", "--reason", "gives the verdict and both rates").returncode == 0
+    r = call("check", "--case", case)
+    assert r.returncode == 0 and r.stdout.startswith("PASS"), r.stdout
+    # a file written by hand in the workspace counts as a Write; the skill's own scripts do not
+    record = json.loads((tmp_path / "mkt-13-cvr-improvement" / case / "record.json").read_text(encoding="utf-8"))
+    assert record["writes"] == []
+    (tmp_path / "mkt-13-cvr-improvement" / case / "workspace" / "note.json").write_text("{}", encoding="utf-8")
+    call("check", "--case", case)
+    record = json.loads((tmp_path / "mkt-13-cvr-improvement" / case / "record.json").read_text(encoding="utf-8"))
+    assert [(w["tool"], w["file_path"]) for w in record["writes"]] == [("Write", "note.json")]

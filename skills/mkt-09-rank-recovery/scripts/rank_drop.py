@@ -163,6 +163,13 @@ def summarize(result: dict) -> str:
     lines = [f"{result['previous_period']} -> {result['current_period']}: {len(result['drops'])} query/page pairs fell"]
     for p in result["pages"][:15]:
         lines.append(f"- {p['page']}: -{p['clicks_per_day_lost']} clicks/day ({len(p['queries'])} queries, e.g. {', '.join(p['queries'][:3])})")
+        # the worst queries of the page with their positions, so the drop can be reported as it is
+        worst = sorted((d for d in result["drops"] if d["page"] == p["page"]), key=lambda d: -d["clicks_per_day_lost"])[:3]
+        for d in worst:
+            lines.append(
+                f"    {d['query']}: position {d['position_previous']} -> {d['position_current']}, "
+                f"clicks/day {d['clicks_per_day_previous']} -> {d['clicks_per_day_current']}"
+            )
     ctx = result.get("context")
     if ctx:
         s = ctx["site"]
